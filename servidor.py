@@ -10,7 +10,8 @@ Variables de entorno (Railway → Variables):
   CLAVES_PCS            claves por PC:  "Valle 1=clave1;Valle 2=clave2" (opcional; tiene prioridad sobre CLAVE_PCS)
   ANTHROPIC_API_KEY     clave de Claude para preguntas abiertas (opcional)  ·  MODELO_IA (por defecto claude-haiku-5-5)
   DATA_DIR              carpeta de un Volume (p. ej. /data) para recordar chats y PC entre reinicios (opcional)
-  AVISAR_CADA_CASOS=25 · RESUMEN_CADA_MIN=30 · ALERTA_SIN_AVANCE_MIN=15 · ALERTA_OFFLINE_MIN=3 · EXCEL_AL_FINAL=1
+  AVISAR_CADA_CASOS=25 · RESUMEN_CADA_MIN=30 · ALERTA_SIN_AVANCE_MIN=5 · ALERTA_OFFLINE_MIN=3 · EXCEL_AL_FINAL=1
+  ALERTA_CASO_MIN=10 (mismo caso sin cambiar) · RECORDATORIO_MIN=15 (PC caído con corrida sin terminar)
 """
 import json
 import os
@@ -55,7 +56,9 @@ def cfg_desde_entorno() -> dict:
         "modelo": os.environ.get("MODELO_IA", "claude-haiku-5-5"),
         "avisar_cada_casos": _entero("AVISAR_CADA_CASOS", 25),
         "latido_minutos": _entero("RESUMEN_CADA_MIN", 30),
-        "alerta_sin_avance_minutos": _entero("ALERTA_SIN_AVANCE_MIN", 15),
+        "alerta_sin_avance_minutos": _entero("ALERTA_SIN_AVANCE_MIN", 5),
+        "alerta_caso_minutos": _entero("ALERTA_CASO_MIN", 10),
+        "recordatorio_minutos": _entero("RECORDATORIO_MIN", 15),
         "offline_minutos": _entero("ALERTA_OFFLINE_MIN", 3),
         "enviar_excel_al_final": os.environ.get("EXCEL_AL_FINAL", "1") != "0",
         "telegram_api": os.environ.get("TELEGRAM_API", "https://api.telegram.org"),

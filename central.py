@@ -85,7 +85,9 @@ class Pc:
         self.version = ""
         self.av = None                  # línea base de los avisos de este PC
         self.offline = False
-        self.avisar_offline = False     # no avisar "dejó de reportar" de un PC que solo conocemos del disco
+        self.avisar_offline = False     # no avisar "dejó de reportar" de un PC en reposo que solo conocemos del disco
+        self.corria = False             # ¿tenía una corrida en marcha? (sobrevive a un reinicio de la central)
+        self.t_aviso_off = 0.0
         self.cmds = []                  # órdenes por entregar
         self.enviados = {}              # id → orden entregada, esperando resultado
 
@@ -109,6 +111,7 @@ class Central:
         self._hist, self._ult_ia = {}, {}
         self._ia_uso = {"fecha": "", "n": 0}
         self._t_msg = ahora()
+        self._t_inicio, self._arranque_avisado = ahora(), False
         self._sucio, self._t_guardado = False, 0.0
         self._cargar()
 
@@ -134,6 +137,7 @@ class Central:
         for nombre, v in (d.get("pcs") or {}).items():
             pc = Pc(nombre)
             pc.last_seen, pc.version = _flt(v.get("last_seen")), _txt(v.get("version"), 20)
+            pc.corria = pc.avisar_offline = bool(v.get("corriendo"))
             self.pcs[nombre] = pc
 
     def _guardar(self, forzar=False):
@@ -147,7 +151,7 @@ class Central:
             with self.lock:
                 d = {"chats": sorted(self.chats_dato),
                      "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos")}},
-                     "pcs": {n: {"last_seen": p.last_seen, "version": p.version} for n, p in self.pcs.items()}}
+                     "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p)} for n, p in self.pcs.items()}}
             tmp = Path(str(ruta) + ".tmp")
             tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(tmp, ruta)
@@ -178,18 +182,25 @@ class Central:
                 item = self._salida.get(timeout=0.5)
             except queue.Empty:
                 continue
-            for intento in range(3):
-                try:
-                    if item[0] == "msg":
-                        self.api.send_message(item[1], item[2])
-                    else:
-                        self.api.send_document(item[1], item[2], item[3], item[4])
-                    break
-                except ErrorTelegram as e:
-                    if intento == 2 or e.codigo in (400, 403):      # chat inexistente / bot bloqueado: no insistir
-                        self.log(f"No se pudo enviar a {item[1]}: {e}", "warn")
-                        break
-                    stop.wait(1.5)
+            self._entregar(item, stop)
+
+    def _entregar(self, item, stop):
+        """Envía con reintentos (unos 4 min en total): un corte breve de Telegram no debe perder una alerta."""
+        espera = 1.5
+        for intento in range(10):
+            try:
+                if item[0] == "msg":
+                    self.api.send_message(item[1], item[2])
+                else:
+                    self.api.send_document(item[1], item[2], item[3], item[4])
+                return
+            except Exception as e:                                  # cualquier fallo: este hilo no puede morir
+                if intento == 9 or getattr(e, "codigo", None) in (400, 403):    # chat inexistente / bot bloqueado: no insistir
+                    self.log(f"No se pudo enviar a {item[1]}: {self.api._limpio(e)}", "warn")
+                    return
+                if stop.wait(espera):
+                    return
+                espera = min(espera * 2, 60)
 
     # ── ciclo de vida ─────────────────────────────────────────
     def verificar(self):
@@ -237,6 +248,7 @@ class Central:
                         continue
                     self.log(f"Telegram conectado ({self.estado['bot']}).", "info")
                     espera = 2
+                    self._avisar_arranque()
                 for upd in self.api.get_updates(offset, 20):
                     offset = max(offset, upd["update_id"] + 1)
                     try:
@@ -252,6 +264,13 @@ class Central:
             except Exception as e:
                 self.log(f"Telegram: {e}", "warn")
                 stop.wait(5)
+
+    def _avisar_arranque(self):
+        """Una vez por proceso: si la central se reinicia, el supervisor se entera."""
+        if self._arranque_avisado:
+            return
+        self._arranque_avisado = True
+        self.notificar("🟢 La central de avisos arrancó (o se reinició). Vigilo los PC y te aviso sola; no necesitas escribir comandos.")
 
     def _bucle_avisos(self, stop):
         while not stop.wait(5):
@@ -278,8 +297,9 @@ class Central:
             pc.avisar_offline, pc.offline = True, False
             if volvio:
                 if pc.av:
-                    pc.av["t_act"] = ahora
+                    pc.av.update(t_act=ahora, t_caso=ahora)
                 self.notificar(f"✅ {nombre} volvió a reportar.")
+            self._tick_pc(pc)           # se evalúa CADA foto: un inicio o un fin no se escapa entre dos revisiones
             cmds, pc.cmds = pc.cmds, []
             for c in cmds:
                 c["entregado"] = ahora
@@ -742,16 +762,11 @@ class Central:
         with self.lock:
             pcs = list(self.pcs.values())
         off_min = int(self.cfg.get("offline_minutos") or 0)
+        recordar = int(self.cfg.get("recordatorio_minutos") or 0)
         for pc in pcs:
-            if pc.last_seen is not None and off_min and not pc.offline and ahora - pc.last_seen > off_min * 60:
-                pc.offline = True
-                if pc.avisar_offline:
-                    estado = ""
-                    if pc.snap and pc.snap["running"]:
-                        n = self.f._num(pc.snap)
-                        estado = f" Estaba corriendo: caso {pc.snap.get('caso_actual') or '?'}, {n['procesados']} de {n['total']}."
-                    self.notificar(f"🔌 «{pc.nombre}» dejó de reportar hace {_fmt_dur(ahora - pc.last_seen)}. ¿Se apagó, perdió internet o cerraron el programa?{estado}")
-            self._tick_pc(pc)
+            with self.lock:
+                self._vigilar_conexion(pc, ahora, off_min, recordar)
+                self._tick_pc(pc)
         self._vencer_ordenes(pcs, ahora)
         latido = int(self.cfg.get("latido_minutos") or 0)
         marcha = [p for p in pcs if p.snap and p.snap["running"] and not p.offline]
@@ -770,30 +785,88 @@ class Central:
                 for chat in chats:
                     self._enviar(chat, f"⌛ «{pc.nombre}» no respondió a la orden «{c['tipo']}» (¿sin conexión o con el programa cerrado?).")
 
+    @staticmethod
+    def _corriendo(pc) -> bool:
+        return bool(pc.snap["running"]) if pc.snap is not None else pc.corria
+
+    def _vigilar_conexion(self, pc, ahora, off_min, recordar):
+        """PC que deja de reportar (y recordatorio mientras siga así con una corrida sin terminar)."""
+        if pc.last_seen is None or not off_min:
+            return
+        sin = ahora - pc.last_seen
+        if not pc.offline:
+            # tras un reinicio de la central se da el mismo margen a los PC antes de darlos por caídos
+            if ahora - max(pc.last_seen, self._t_inicio) <= off_min * 60:
+                return
+            pc.offline, pc.t_aviso_off = True, ahora
+            if pc.avisar_offline:
+                estado = ""
+                if self._corriendo(pc):
+                    estado = "\n⚠️ Tenía una corrida en marcha"
+                    if pc.snap:
+                        n = self.f._num(pc.snap)
+                        estado += f": caso {pc.snap.get('caso_actual') or '?'}, {n['procesados']} de {n['total']}"
+                    estado += "."
+                self.notificar(f"🔌 «{pc.nombre}» dejó de reportar hace {_fmt_dur(sin)}. ¿Se apagó, perdió internet o cerraron el programa?{estado}")
+        elif pc.avisar_offline and recordar and self._corriendo(pc) and ahora - pc.t_aviso_off >= recordar * 60:
+            pc.t_aviso_off = ahora
+            self.notificar(f"🔌 «{pc.nombre}» sigue sin reportar (hace {_fmt_dur(sin)}) y dejó una corrida sin terminar. Revisa ese PC.")
+
+    def _linea_base(self, snap, n, ahora):
+        return {"running": snap["running"], "n_err": len(snap["errores"]), "n_adv": len(snap["advertencias"]), "ult_n": n["procesados"],
+                "nlog": snap["log_total"], "proc": n["procesados"], "total": n["total"], "inicio": snap["inicio_ts"],
+                "t_act": ahora, "t_aviso": ahora, "stall": False,
+                "caso": (snap.get("caso_actual"), n["procesados"]), "t_caso": ahora, "t_aviso_caso": None,
+                "stop": bool(snap.get("stopping"))}
+
     def _tick_pc(self, pc):
         snap, ahora = pc.snap, self.ahora()
         if snap is None or pc.offline:
             return
         f, n = self.f, self.f._num(snap)
         p = f"🖥️ {pc.nombre}: "
-        av = pc.av
-        if av is None:                                         # primera lectura: línea base, sin avisar lo viejo
-            pc.av = {"running": snap["running"], "n_err": len(snap["errores"]), "n_adv": len(snap["advertencias"]), "ult_n": n["procesados"],
-                     "nlog": snap["log_total"], "proc": n["procesados"], "t_act": ahora, "stall": False, "stop": bool(snap.get("stopping"))}
-            return
         running, nlog = snap["running"], snap["log_total"]
-        era = av["running"]
+        av = pc.av
+        if av is None:                                         # primera lectura: no se repite lo viejo, pero sí lo vigente
+            pc.av = self._linea_base(snap, n, ahora)
+            if running:
+                self.notificar(p + f"▶️ hay una corrida en marcha (caso {snap.get('caso_actual') or '?'}).\n" + f._linea_estado(snap, n, corta=True))
+            elif pc.corria:                                    # terminó o se cortó mientras la central se reiniciaba
+                self._avisar_fin(pc, snap, n, bool(snap.get("stopping")))
+            pc.corria = running
+            return
+
+        era, antes = av["running"], (av["proc"], av["total"])
+        otra_hora = (snap["inicio_ts"] is not None and av["inicio"] is not None and abs(snap["inicio_ts"] - av["inicio"]) > 1)
+        inicio = running and (not era or otra_hora)
+        relampago = (not running and not era and bool(snap["total"]) and snap["inicio_ts"] is not None
+                     and (av["inicio"] is None or otra_hora))     # empezó y terminó entre dos reportes
+
+        retomo = False
         if nlog != av["nlog"] or n["procesados"] != av["proc"]:
-            if av["stall"] and running:
-                self.notificar(p + "retomó actividad: " + etapa_desde_logs(snap["logs"]) + ".")
+            retomo = av["stall"]
             av["stall"], av["t_act"] = False, ahora
-        av["nlog"], av["proc"] = nlog, n["procesados"]
+        caso = (snap.get("caso_actual"), n["procesados"])
+        if caso != av["caso"]:
+            retomo = retomo or av["t_aviso_caso"] is not None
+            av.update(caso=caso, t_caso=ahora, t_aviso_caso=None)
+        av.update(nlog=nlog, proc=n["procesados"], total=n["total"], running=running)
+        pc.corria = running
+
+        if inicio or relampago:                                # ▶️ inicio
+            retomo = False
+            av.update(n_err=0, n_adv=0, ult_n=0, stall=False, stop=False, t_act=ahora, t_caso=ahora, t_aviso_caso=None,
+                      inicio=snap["inicio_ts"])
+            texto = f"▶️ corrida iniciada: {snap['total']} casos."
+            if inicio and era:
+                texto = f"🔁 la corrida anterior se cortó y arrancó otra: {snap['total']} casos."
+            self.notificar(p + texto)
+        elif running and snap["inicio_ts"] is not None:
+            av["inicio"] = snap["inicio_ts"]
+        if retomo and running:
+            self.notificar(p + "✅ retomó actividad: " + etapa_desde_logs(snap["logs"]) + ".")
         if running:
             av["stop"] = av["stop"] or bool(snap.get("stopping"))
-        if running and not era:                                # ▶️ inicio
-            av.update(n_err=0, n_adv=0, ult_n=0, stall=False, stop=False, t_act=ahora)
-            self.notificar(p + f"▶️ corrida iniciada: {snap['total']} casos.")
-        av["running"] = running
 
         errs = snap["errores"]
         if len(errs) < av["n_err"]:
@@ -820,21 +893,58 @@ class Central:
             av["ult_n"] = n["procesados"]
             self.notificar(p + "📊 " + f._r_estado(snap))
 
-        alerta = int(self.cfg.get("alerta_sin_avance_minutos") or 0)
-        if running and alerta and not av["stall"] and ahora - av["t_act"] >= alerta * 60:   # 🚨 sin avance
-            av["stall"] = True
-            logs = snap["logs"]
-            self.notificar(p + f"🚨 sin avance hace {alerta} min (caso {snap.get('caso_actual') or '?'}, {etapa_desde_logs(logs)}).\n"
-                           f"Último mensaje: «{_limpiar_rutas(logs[-1]['msg'])[:120] if logs else '—'}». Puede haberse trabado o perdido el foco: revisa ese PC.")
+        if running:
+            self._vigilar_atasco(pc, snap, av, ahora)
 
-        if era and not running and snap.get("total"):          # 🏁 / 🛑 fin de la corrida
-            detenida = av["stop"] or bool(snap.get("stopping"))
-            partes = [p + ("🛑 corrida detenida." if detenida else "🏁 corrida finalizada."), f._linea_estado(snap, n)]
-            if n["transcurrido"] is not None:
-                partes.append(f"Duración: {_fmt_dur(n['transcurrido'])}.")
-            if snap["errores"]:
-                partes.append("Errores: " + ", ".join(e["caso"] for e in snap["errores"][:10]) + (" …" if len(snap["errores"]) > 10 else ""))
-            self.notificar("\n".join(partes))
-            if self.cfg.get("enviar_excel_al_final", True) and (snap["exitosos"] or snap["errores"]):
-                self._encolar(pc.nombre, "excel", None)        # el PC lo sube en su próximo reporte y se manda a todos los chats
+        if era and not running:                                # 🏁 / 🛑 / ⛔ fin de la corrida
+            self._avisar_fin(pc, snap, n, av["stop"] or bool(snap.get("stopping")), antes)
             av["stop"] = False
+        elif relampago:
+            self._avisar_fin(pc, snap, n, bool(snap.get("stopping")))
+
+    def _vigilar_atasco(self, pc, snap, av, ahora):
+        """Dos formas de atasco: el registro se queda mudo, o sigue escribiendo pero el caso no cambia.
+        Mientras dure, la alerta se repite."""
+        p = f"🖥️ {pc.nombre}: "
+        caso = snap.get("caso_actual") or "?"
+        logs = snap["logs"]
+        ultimo = _limpiar_rutas(logs[-1]["msg"])[:120] if logs else "—"
+
+        mudo = int(self.cfg.get("alerta_sin_avance_minutos") or 0)
+        if mudo and ahora - av["t_act"] >= mudo * 60 and (not av["stall"] or ahora - av["t_aviso"] >= mudo * 60):
+            sigue = "sigue " if av["stall"] else ""
+            av["stall"], av["t_aviso"] = True, ahora
+            self.notificar(p + f"🚨 {sigue}sin avance hace {_fmt_dur(ahora - av['t_act'])} (caso {caso}, {etapa_desde_logs(logs)}).\n"
+                           f"Último mensaje: «{ultimo}». Puede haberse trabado o perdido el foco: revisa ese PC.")
+            return
+
+        tope = int(self.cfg.get("alerta_caso_minutos") or 0)
+        if (tope and not av["stall"] and ahora - av["t_caso"] >= tope * 60
+                and (av["t_aviso_caso"] is None or ahora - av["t_aviso_caso"] >= tope * 60)):
+            av["t_aviso_caso"] = ahora
+            self.notificar(p + f"🐢 lleva {_fmt_dur(ahora - av['t_caso'])} en el mismo caso ({caso}): hay actividad pero no avanza.\n"
+                           f"Último mensaje: «{ultimo}». Revisa ese PC.")
+
+    def _avisar_fin(self, pc, snap, n, detenida, antes=None):
+        p = f"🖥️ {pc.nombre}: "
+        if not snap["total"]:                                  # el programa volvió «en blanco»: se cerró, falló o se reinició
+            iba = f" Iba en {antes[0]} de {antes[1]} casos." if antes else ""
+            self.notificar(p + ("🛑 corrida detenida." if detenida else
+                                "⛔ corrida INTERRUMPIDA: el programa se reinició o se borró la corrida sin terminarla.") + iba + " Revisa ese PC.")
+            return
+        hechos = set(snap["completadas"]) | {e["caso"] for e in snap["errores"]}
+        incompleta = n["procesados"] < n["total"] and (not snap["lista"] or any(c not in hechos for c in snap["lista"]))
+        if detenida:
+            titulo = "🛑 corrida detenida."
+        elif incompleta:
+            titulo = f"⛔ corrida INTERRUMPIDA antes de terminar (quedó en el caso {snap.get('caso_actual') or '?'}). Revisa ese PC."
+        else:
+            titulo = "🏁 corrida finalizada."
+        partes = [p + titulo, self.f._linea_estado(snap, n)]
+        if n["transcurrido"] is not None:
+            partes.append(f"Duración: {_fmt_dur(n['transcurrido'])}.")
+        if snap["errores"]:
+            partes.append("Errores: " + ", ".join(e["caso"] for e in snap["errores"][:10]) + (" …" if len(snap["errores"]) > 10 else ""))
+        self.notificar("\n".join(partes))
+        if self.cfg.get("enviar_excel_al_final", True) and (snap["exitosos"] or snap["errores"]):
+            self._encolar(pc.nombre, "excel", None)            # el PC lo recibe en su reporte y se manda a todos los chats

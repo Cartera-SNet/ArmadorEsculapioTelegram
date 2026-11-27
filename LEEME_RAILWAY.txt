@@ -65,7 +65,9 @@ VARIABLES OPCIONALES
   MODELO_IA             por defecto claude-haiku-5-5
   AVISAR_CADA_CASOS     25     avance de cada PC cada N casos
   RESUMEN_CADA_MIN      30     resumen de los PC en marcha
-  ALERTA_SIN_AVANCE_MIN 15     minutos sin actividad en un PC antes de alertar
+  ALERTA_SIN_AVANCE_MIN 5      minutos sin actividad en un PC antes de alertar (se repite)
+  ALERTA_CASO_MIN       10     minutos en el mismo caso antes de alertar (se repite)
+  RECORDATORIO_MIN      15     recordatorio si un PC caído dejó una corrida sin terminar
   ALERTA_OFFLINE_MIN    3      minutos sin reportar antes de decir "dejó de reportar"
   EXCEL_AL_FINAL        1      (0 = no mandar el Excel al terminar cada PC)
   DATA_DIR              carpeta del Volume (si no es /data)

@@ -206,9 +206,9 @@ KB = [
   "IMPORTANTE: el armado por servicio (qué documentos van según el servicio) AÚN NO está implementado: hoy se descarga "
   "'Todos' y se organiza igual para todos los casos."),
  ("avisos", [r"sin avance", r"\balertas?\b", r"avisos? automaticos", r"que (me )?avisa", r"me avisas?\b|avisame si|te avisa|avisas si"],
-  "Avisos automáticos (siempre con el nombre del PC): inicio y fin de la corrida (con el Excel), cada N casos (por defecto 25), cada "
-  "error o advertencia nueva, «sin avance» (si pasan ~15 min sin actividad en el registro de ese PC: puede estar trabado o con el foco "
-  "perdido), «dejó de reportar» / «volvió a reportar», y un resumen de los PC en marcha cada ~30 min. Se cambian hablándole: "
+  "Avisos automáticos (siempre con el nombre del PC): inicio, fin e interrupción de la corrida (con el Excel), cada N casos (por defecto 25), cada "
+  "error o advertencia nueva, «sin avance» (si pasan ~5 min sin actividad en el registro de ese PC: puede estar trabado o con el foco "
+  "perdido), «mismo caso» (~10 min sin cambiar de caso), «dejó de reportar» / «volvió a reportar», el arranque de la central y un resumen de los PC en marcha cada ~30 min. Se cambian hablándole: "
   "«avísame cada 10 casos», «silencia los avisos», «activa los avisos»."),
  ("cerrar", [r"cerrar (el )?programa", r"apagar (el )?(pc|computador|equipo)", r"(usar|trabajar en) (el )?(pc|computador|mouse|teclado)", r"puedo (usar|hacer|trabajar)", r"mover el mouse"],
   "Cerrar el programa (botón de apagado) detiene el bot y el asistente; el progreso queda guardado para reanudar. Durante la corrida "

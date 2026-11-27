@@ -1,0 +1,119 @@
+CENTRAL DE ARMADOR DE CASOS  (para Railway)
+============================================
+
+QUÉ ES
+------
+Un servidor pequeño que corre en la nube. Los PC con "Armador de Casos" le
+reportan su estado (números de caso, conteos y mensajes del registro; nunca
+nombres de pacientes) y la central es la ÚNICA que habla con Telegram:
+  - te avisa con el nombre del PC (inicio, fin, errores, sin avance, PC apagado),
+  - responde preguntas sobre uno o todos los PC, en lenguaje libre,
+  - manda órdenes a un PC (detener con confirmación, pedir su Excel).
+Los PC y los chats se identifican con claves; el token de Telegram vive solo aquí.
+
+LO QUE NECESITAS
+----------------
+- Cuenta en Railway (railway.com) y, para el método fácil, una cuenta de GitHub.
+- El token del bot, la clave de los PC y el código de vinculación: están en
+  VARIABLES_RAILWAY.txt (el archivo que viene junto a esta carpeta, NO dentro).
+
+PASO A PASO (método GitHub)
+---------------------------
+1) Crea un repositorio PRIVADO en GitHub y sube el CONTENIDO de la carpeta
+   Armador_Central (servidor.py, central.py, motor.py, requirements.txt, Procfile,
+   .python-version). NO subas VARIABLES_RAILWAY.txt: tiene el token.
+2) En Railway: New Project -> Deploy from GitHub repo -> elige ese repositorio.
+   Railway detecta Python solo y usa el Procfile para arrancar.
+3) En el servicio, pestaña Variables: crea estas tres (copia y pega desde
+   VARIABLES_RAILWAY.txt):
+      TELEGRAM_TOKEN
+      CLAVE_PCS
+      CODIGO_VINCULACION
+   Railway vuelve a desplegar al guardarlas.
+4) Pestaña Settings -> Networking -> Generate Domain (dominio público).
+   Te da una URL tipo  https://algo.up.railway.app  (esa es la URL de la central).
+   (Los nombres de los menús pueden cambiar un poco; busca "Networking/Domain".)
+5) Comprueba: abre  https://algo.up.railway.app/salud  en el navegador. Debe decir
+   "ok": true y "telegram": true con el nombre del bot. Si "telegram" es false,
+   mira los Logs (ver "Si algo falla").
+6) En Telegram abre tu bot y escribe:   /vincular CÓDIGO   (el de CODIGO_VINCULACION).
+   Te responde "Chat vinculado". Cada persona que quiera ver los avisos hace lo mismo.
+7) En CADA PC (programa Armador de Casos v2.0): botón Telegram -> pega la URL
+   -> (la clave ya viene en central.json) -> nombre del PC (ej. "Valle 1") ->
+   Guardar -> debe decir "Reportando" -> Probar (te llega un mensaje).
+8) Pregunta en Telegram:  "qué pc están en línea"  y  "cómo van todos".
+
+OTRO MÉTODO (sin GitHub): instala la CLI de Railway, entra a esta carpeta y
+ejecuta  railway login  /  railway init  /  railway up  y luego sigue desde el paso 3.
+
+RECOMENDADO: que no se pierdan los chats al reiniciar
+-----------------------------------------------------
+Railway puede reiniciar el servicio (o redesplegarlo) y la memoria se borra.
+Tienes dos formas de que los chats vinculados sobrevivan (basta una):
+  a) Variable CHATS_AUTORIZADOS = ids de chat separados por coma. Al vincular,
+     el bot te dice tu "chat id"; pégalo ahí.
+  b) Un Volume montado en  /data  (Settings -> Volumes). La central lo detecta
+     sola y guarda ahí los chats, los PC conocidos y tus ajustes.
+Si no haces ninguna, solo tendrás que repetir /vincular después de un reinicio.
+
+VARIABLES OPCIONALES
+--------------------
+  CLAVES_PCS            claves distintas por PC:  Valle 1=clave1;Valle 2=clave2
+                        (si un PC está aquí, usa su clave; los demás usan CLAVE_PCS)
+  ANTHROPIC_API_KEY     clave de Claude: la central también responde preguntas abiertas
+                        con IA (con el estado de los PC como contexto). Límite 200/día.
+  MODELO_IA             por defecto claude-haiku-5-5
+  AVISAR_CADA_CASOS     25     avance de cada PC cada N casos
+  RESUMEN_CADA_MIN      30     resumen de los PC en marcha
+  ALERTA_SIN_AVANCE_MIN 15     minutos sin actividad en un PC antes de alertar
+  ALERTA_OFFLINE_MIN    3      minutos sin reportar antes de decir "dejó de reportar"
+  EXCEL_AL_FINAL        1      (0 = no mandar el Excel al terminar cada PC)
+  DATA_DIR              carpeta del Volume (si no es /data)
+Muchos ajustes también se cambian hablándole al bot: "avísame cada 10 casos",
+"silencia los avisos", "activa los avisos".
+
+REGLAS QUE NO SE DEBEN ROMPER
+-----------------------------
+- UN solo servicio y UNA sola réplica (el Procfile ya usa 1 worker). Telegram solo
+  deja que un programa lea los mensajes de un bot a la vez.
+- El token solo debe estar en Railway. Si algún PC aún tiene una versión vieja del
+  Armador con telegram.json (token), bórralo: dos programas con el mismo token se pelean.
+- Si el token se filtra: en @BotFather escribe /revoke, elige el bot y pega el
+  token nuevo en la variable TELEGRAM_TOKEN de Railway (los PC no se tocan).
+- Si se filtra la clave de los PC: cámbiala en CLAVE_PCS y en el botón Telegram de cada PC.
+
+SEGURIDAD
+---------
+- Los PC deben usar https:// (Railway lo da); el programa se niega a mandar datos por http://
+  (salvo localhost).
+- Clave mala: tras 10 intentos fallidos desde una misma IP se bloquea 10 minutos.
+- Un chat solo se vincula con el código; tras 5 intentos fallidos se bloquea 10 minutos.
+- La central acota el tamaño de lo que recibe y no ejecuta nada que venga de un PC.
+- Por la central pasan números de caso, conteos y mensajes del registro; las rutas de
+  Windows se recortan en el PC antes de salir.
+
+COMANDOS DEL BOT
+----------------
+/estado /pcs /errores /faltantes /pendientes /caso N /excel /log /detener /avisos on|off
+/olvidar NOMBRE (quita un PC que ya no existe) · /desvincular (este chat) · /ayuda
+Pero casi todo se pregunta con palabras normales: "cómo va Valle 1", "para Valle 2",
+"pásame el excel de Valle 1", "qué pasó con el 456269", "cuánto falta"...
+
+SI ALGO FALLA
+-------------
+- Logs: Railway -> tu servicio -> Deployments -> View logs. La central avisa ahí si
+  falta alguna variable ("FALTA TELEGRAM_TOKEN", "FALTA CLAVE_PCS"...).
+- /salud dice "telegram": false -> token mal copiado (sin espacios) o variable sin guardar.
+- El PC dice "La central rechazó la clave o el nombre del PC" -> la clave del PC no
+  es igual a CLAVE_PCS (o a la de ese PC en CLAVES_PCS).
+- El PC dice "Sin conexión con la central" -> revisa la URL (https://...) y el internet del PC.
+- "Esa URL no parece ser la central" -> la URL está mal (debe terminar en .up.railway.app).
+- Bot sin responder y en los logs aparece 409 -> hay DOS programas leyendo el mismo
+  bot (otro PC con telegram.json, o dos réplicas). Deja solo la central.
+- Un PC aparece "sin reportar" -> apagado, sin internet o con el programa cerrado.
+
+LÍMITES (para saberlo)
+----------------------
+- Los datos de cada PC llegan con unos segundos de retraso.
+- Las órdenes (detener, Excel) llegan al PC en su siguiente reporte (~5 s en marcha).
+- La central no ve la pantalla de los PC ni inicia corridas.

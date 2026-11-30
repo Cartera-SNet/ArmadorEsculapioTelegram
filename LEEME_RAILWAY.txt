@@ -68,6 +68,10 @@ VARIABLES OPCIONALES
   ALERTA_SIN_AVANCE_MIN 5      minutos sin actividad en un PC antes de alertar (se repite)
   ALERTA_CASO_MIN       10     minutos en el mismo caso antes de alertar (se repite)
   RECORDATORIO_MIN      15     recordatorio si un PC caído dejó una corrida sin terminar
+  MAX_AVISOS            15     avisos por PC con problema (sin reportar, sin avance, mismo caso) antes del ÚLTIMO AVISO (también: /avisos N)
+  REVISAR_VERSION_HORAS 6      cada cuántas horas mira si hay versión nueva del Armador en GitHub y avisa (0 = no avisar)
+  REPO_ARMADOR          Cartera-SNet/ArmadorEsculapioTelegram   repositorio donde se publican las versiones del Armador
+  OCULTAR_TERMINADOS_MIN 120   minutos después de terminar para quitar solo un PC ✅ de /estado (0 = no se quita solo)
   ALERTA_OFFLINE_MIN    3      minutos sin reportar antes de decir "dejó de reportar"
   EXCEL_AL_FINAL        1      (0 = no mandar el Excel al terminar cada PC)
   DATA_DIR              carpeta del Volume (si no es /data)
@@ -119,3 +123,8 @@ LÍMITES (para saberlo)
 - Los datos de cada PC llegan con unos segundos de retraso.
 - Las órdenes (detener, Excel) llegan al PC en su siguiente reporte (~5 s en marcha).
 - La central no ve la pantalla de los PC ni inicia corridas.
+
+COMPROBAR QUE RAILWAY PUBLICÓ UNA VERSIÓN NUEVA
+--------------------------------------------
+Abre  https://TU-CENTRAL/salud  : además de "telegram": true debe decir la versión ("version": "1.3").
+Si dice otra, Railway todavía no terminó de desplegar o el git push no se hizo.

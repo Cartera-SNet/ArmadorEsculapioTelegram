@@ -12,6 +12,10 @@ Variables de entorno (Railway → Variables):
   DATA_DIR              carpeta de un Volume (p. ej. /data) para recordar chats y PC entre reinicios (opcional)
   AVISAR_CADA_CASOS=25 · RESUMEN_CADA_MIN=30 · ALERTA_SIN_AVANCE_MIN=5 · ALERTA_OFFLINE_MIN=3 · EXCEL_AL_FINAL=1
   ALERTA_CASO_MIN=10 (mismo caso sin cambiar) · RECORDATORIO_MIN=15 (PC caído con corrida sin terminar)
+  MAX_AVISOS=15         avisos por PC con problema (sin reportar, sin avance, mismo caso) antes del ÚLTIMO AVISO (también: /avisos N)
+  REPO_ARMADOR=Cartera-SNet/ArmadorEsculapioTelegram  repositorio de GitHub donde se publican las versiones del Armador (el bot avisa si sale una nueva)
+  REVISAR_VERSION_HORAS=6     cada cuántas horas consulta si hay una versión nueva del Armador (0 = no avisar de versiones)
+  OCULTAR_TERMINADOS_MIN=120  minutos después de terminar para quitar solo un PC ✅ terminado de /estado (0 = no se quita solo)
 """
 import json
 import os
@@ -22,6 +26,8 @@ import zlib
 from flask import Flask, jsonify, request
 
 from central import Central, nombre_pc_valido, sanear_snap
+
+VERSION = "1.6"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -59,7 +65,11 @@ def cfg_desde_entorno() -> dict:
         "alerta_sin_avance_minutos": _entero("ALERTA_SIN_AVANCE_MIN", 5),
         "alerta_caso_minutos": _entero("ALERTA_CASO_MIN", 10),
         "recordatorio_minutos": _entero("RECORDATORIO_MIN", 15),
+        "max_avisos_off": max(2, _entero("MAX_AVISOS", 15)),
+        "ocultar_terminados_min": max(0, _entero("OCULTAR_TERMINADOS_MIN", 120)),
         "offline_minutos": _entero("ALERTA_OFFLINE_MIN", 3),
+        "repo_armador": os.environ.get("REPO_ARMADOR", "").strip() or "Cartera-SNet/ArmadorEsculapioTelegram",
+        "revisar_version_horas": max(0, _entero("REVISAR_VERSION_HORAS", 6)),
         "enviar_excel_al_final": os.environ.get("EXCEL_AL_FINAL", "1") != "0",
         "telegram_api": os.environ.get("TELEGRAM_API", "https://api.telegram.org"),
         "anthropic_api": os.environ.get("ANTHROPIC_API", "https://api.anthropic.com"),
@@ -133,7 +143,7 @@ def _autenticar():
 @app.route("/")
 @app.route("/salud")
 def salud():
-    return jsonify({"ok": True, "servicio": "Central de Armador de Casos", "pcs": len(central.pcs),
+    return jsonify({"ok": True, "servicio": "Central de Armador de Casos", "version": VERSION, "pcs": len(central.pcs),
                     "telegram": central.estado["conectado"], "bot": central.estado["bot"]})
 
 @app.route("/api/reportar", methods=["POST"])

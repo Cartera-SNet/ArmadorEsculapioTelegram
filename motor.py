@@ -100,10 +100,11 @@ class API:
         return self.llamar("getMe", timeout=15)
 
     def get_updates(self, offset, espera: int = 20):
-        return self.llamar("getUpdates", {"offset": offset, "timeout": espera, "allowed_updates": ["message"]},
+        return self.llamar("getUpdates", {"offset": offset, "timeout": espera, "allowed_updates": ["message", "callback_query"]},
                            timeout=espera + 15)
 
-    def send_message(self, chat_id, texto: str):
+    def send_message(self, chat_id, texto: str, botones=None):
+        """botones: lista de {"text": ..., "callback_data": ...} (una fila de botones bajo el último trozo del mensaje)."""
         texto = texto or ""
         partes, actual = [], ""
         for linea in texto.split("\n"):
@@ -113,9 +114,19 @@ class API:
             actual += linea + "\n"
         if actual.strip() or not partes:
             partes.append(actual)
-        for p in partes:
-            self.llamar("sendMessage", {"chat_id": chat_id, "text": p.rstrip() or "…",
-                                        "disable_web_page_preview": True}, timeout=20)
+        for i, p in enumerate(partes):
+            datos = {"chat_id": chat_id, "text": p.rstrip() or "…", "disable_web_page_preview": True}
+            if botones and i == len(partes) - 1:
+                datos["reply_markup"] = {"inline_keyboard": [list(botones)]}
+            self.llamar("sendMessage", datos, timeout=20)
+
+    def responder_boton(self, callback_id, texto: str = ""):
+        """Quita el «cargando…» del botón que se pulsó (y muestra un aviso corto)."""
+        return self.llamar("answerCallbackQuery", {"callback_query_id": callback_id, "text": (texto or "")[:190]}, timeout=15)
+
+    def quitar_botones(self, chat_id, message_id):
+        return self.llamar("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": message_id,
+                                                      "reply_markup": {"inline_keyboard": []}}, timeout=15)
 
     def send_document(self, chat_id, nombre: str, datos: bytes, caption: str = ""):
         borde = "----armador" + secrets.token_hex(8)

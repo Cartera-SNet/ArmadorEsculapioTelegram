@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión de noviembre de 2026: alertas automáticas)
+# Manual de usuario — Central de Armador de Casos (versión 1.6)
 
 ## Qué es
 
@@ -6,13 +6,129 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## Novedades de esta versión
+## ⚠️ IMPORTANTE: cómo publicar esta versión (1.6) en Railway
 
+1. Descomprime el zip y reemplaza los archivos de tu carpeta del proyecto (la carpeta que ya tiene `.git`).
+2. Abre una terminal en esa carpeta y ejecuta:
+   ```
+   git add -A
+   git commit -m "Central 1.6: avisa cuando sale una versión nueva del Armador"
+   git push
+   ```
+3. Railway publica solo. Espera 1 o 2 minutos.
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "1.6"` y
+   `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
+5. En Telegram escribe `/ayuda`: debe aparecer la línea de `/version`. Escribe `/version` y debe decirte la última versión publicada del Armador y cuáles PC faltan por actualizar.
+6. (Opcional) Variable `MAX_AVISOS` en Railway si quieres otro valor que 15, y `OCULTAR_TERMINADOS_MIN` si quieres otro tiempo que 120 (2 horas).
+
+No necesitas `npm`, `wrangler` ni crear nada nuevo: es el mismo servicio de Railway.
+
+Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 2.2**
+(ver más abajo «Por qué a veces no llega el aviso final»).
+
+## Novedades de la versión 1.6
+
+- **El bot avisa cuando sale una versión nueva del Armador.** Cada 6 horas consulta las «Releases» de GitHub
+  (`Cartera-SNet/ArmadorEsculapioTelegram`). Cuando aparece una versión más nueva que la de algún PC, manda **un aviso**
+  con las novedades y la lista de PC que faltan por actualizar. Si siguen sin actualizar, manda **un recordatorio por día,
+  máximo 3** (el tercero dice «último recordatorio»). Cuando todos los PC están al día, no manda nada.
+- **Comando `/version`:** muestra la última versión publicada, los PC al día y los que faltan (con su versión actual).
+- **`/estado`** muestra, al final, una línea «🆕 Armador X disponible · falta en N PC» mientras haya PC sin actualizar.
+- El bot **solo avisa**: no actualiza nada. Hay que abrir el Armador en cada PC → Actualizaciones → Buscar actualizaciones
+  (no se puede con una corrida en marcha).
+- Solo cuenta si la release trae el `.exe` del Armador. Los PC que llevan más de 7 días sin reportar no cuentan como pendientes.
+- Tras reiniciarse, el bot espera 3 minutos antes de la primera consulta (para que los PC alcancen a reportar su versión).
+  **Sin Volume en Railway**, si el bot se reinicia olvida que ya avisó y puede repetir el aviso una vez.
+- Variables opcionales en Railway: `REVISAR_VERSION_HORAS` (por defecto 6; `0` = no revisar ni avisar) y `REPO_ARMADOR`
+  (por defecto `Cartera-SNet/ArmadorEsculapioTelegram`).
+- Cada PC ya reporta su versión desde el Armador 2.4 en adelante: no hace falta actualizar nada más para que esto funcione.
+  (Un PC con un Armador muy viejo que no manda su versión sale como «sin dato de versión».)
+
+## Novedades de la versión 1.5
+
+- **Tope de avisos también para PC trabados que siguen conectados.** Antes solo el PC que dejaba de reportar tenía
+  tope; un PC conectado pero trabado repetía «🚨 sin avance» (cada 5 min) o «🐢 mismo caso» (cada 10 min) sin límite.
+  Ahora, igual que con «sin reportar», se mandan hasta 15 avisos y un **«🚨 ÚLTIMO AVISO: revisar este proceso»**;
+  después, silencio mientras siga igual. Si el PC avanza (o cambia de caso), el contador empieza de cero.
+- El número 15 se cambia con `/avisos N` y vale para los tres avisos: sin reportar, sin avance y mismo caso.
+
+## Novedades de la versión 1.4
+
+- **Los ✅ terminados se quitan solos de `/estado` 2 horas después de terminar.** Ya no hace falta `/borrar` para
+  limpiar la lista. Quedan ocultos, no borrados: si ese PC arranca una corrida nueva, vuelve a aparecer solo.
+  Solo aplica a los ✅ terminados; los 🏁, ⚠️, ⏸️ y 💤 siguen hasta que los quites con `/borrar`.
+- El tiempo se cambia con la variable `OCULTAR_TERMINADOS_MIN` en Railway (en minutos; `0` = no se quitan solos).
+- `/estado` y `/ayuda` avisan de esto.
+
+## Novedades de la versión 1.3
+
+- **`/estado` ordenado por grupos:** 🔄 en marcha, ✅ terminados, 🏁 completaron sin confirmar, ⚠️ sin reportar.
+- **`/estado NOMBRE`:** detalle de un solo PC (basta una parte del nombre o el código).
+- **`/borrar`:** quita de la lista los PC terminados y los que completaron sin confirmar.
+- **Estado «🏁 completó sin confirmar»:** un PC que ya hizo todos sus casos pero nunca mandó el aviso final deja de
+  verse como caído y deja de generar alertas.
+- **Tope de avisos:** de un PC sin reportar, sin avance o en el mismo caso se mandan hasta 15 avisos y un ÚLTIMO AVISO; después, silencio.
+- **Mensaje de éxito** destacado cuando un PC termina sin errores (y uno distinto si terminó con errores).
+- `/ayuda` con la lista simple de comandos.
+
+Antes (versión anterior):
 - Avisa cuando una corrida se **interrumpe** (programa cerrado o reiniciado, o corte antes de terminar).
 - Avisa de atascos aunque el registro siga escribiendo, y **repite la alerta** mientras dure.
 - Avisa cuando la **central** arranca o se reinicia.
 - Detecta corridas muy cortas y corridas que ya estaban en marcha al conectarse.
 - Si Telegram falla un momento, reintenta durante unos 4 minutos antes de descartar el aviso.
+
+## Comandos
+
+| Comando | Qué hace |
+|---|---|
+| `/estado` | Cómo van **todos** los PC, ordenados por grupos, con una línea de resumen arriba. Si es muy largo, llega en 2 o más mensajes (por grupos). |
+| `/estado NOMBRE` | El detalle de **un** PC: avance, ✅/❌, hora de inicio, último reporte y avisos enviados. Ej.: `/estado andres`, `/estado SNET100`. Si el nombre coincide con varios, te muestra las opciones; si con ninguno, te lo dice. |
+| `/borrar` | Quita de la lista **todos** los PC terminados (✅) y los que completaron sin confirmar (🏁). Responde cuántos borró y cuáles. **Nunca** borra un PC en marcha. |
+| `/borrar NOMBRE` | Quita solo ese PC. Si está **sin reportar (⚠️)**, antes te pide confirmación con los botones «Sí, borrar» / «Cancelar» (también sirve responder SÍ o NO). |
+| `/avisos N` | Cuántos avisos manda la central por PC con problema (sin reportar, sin avance o mismo caso) antes del último (por defecto 15, mínimo 2). Ej.: `/avisos 20`. |
+| `/version` | Qué versión del Armador tiene cada PC y si hay una nueva publicada. El bot avisa solo cuando sale una (1 aviso + hasta 3 recordatorios diarios). |
+| `/avisos on` · `/avisos off` | Activa o silencia todos los avisos automáticos. |
+| `/ayuda` | La lista de comandos. |
+
+Otros comandos que ya existían: `/pcs`, `/errores`, `/faltantes`, `/pendientes`, `/caso N`, `/excel`, `/log`, `/detener`, `/olvidar NOMBRE`.
+También puedes escribir con tus palabras («cómo van todos» muestra lo mismo que `/estado`).
+
+## Los estados de un PC (los que ves en `/estado`)
+
+| Grupo | Qué significa | Se puede borrar |
+|---|---|---|
+| 🔄 EN MARCHA | Está corriendo (muestra el avance, hace cuánto reportó y en cuánto termina) | **No** |
+| ✅ TERMINADOS | Terminó y el programa mandó el aviso final (muestra cuánto duró). **Se quita solo de la lista a las 2 horas de terminar** | Sí (o se quita solo) |
+| 🏁 COMPLETARON SIN CONFIRMAR | Hizo todos los casos (ej. 380/380), pero el programa nunca mandó el aviso final y lleva **más de 10 minutos** en silencio. **No genera alertas.** Si llega el aviso final real, pasa a ✅ | Sí |
+| ⚠️ SIN REPORTAR (revisar) | Dejó de reportar con una corrida sin terminar. Muestra hace cuánto y cuántos avisos se mandaron («avisos: 15 de 15») | Sí, con confirmación |
+| ⏸️ DETENIDOS O INTERRUMPIDOS | La corrida se detuvo o se cortó antes de terminar y el PC sigue reportando | Sí |
+| 💤 EN REPOSO | El programa está abierto pero sin ninguna corrida | Sí |
+
+Los dos últimos grupos solo aparecen si hay PC en ese estado (para que ninguno desaparezca de la lista).
+Un PC que borras y sigue abierto **no reaparece solo**; vuelve a la lista cuando arranca una corrida nueva.
+
+## Avisos de «sin reportar» (con límite)
+
+Cuando un PC con una corrida sin terminar deja de reportar:
+1. A los 3 minutos: «🔌 dejó de reportar» (es el aviso 1).
+2. Luego, cada 15 minutos: «🔌 sigue sin reportar» (avisos 2 al 14).
+3. En el aviso 15: «🚨 ÚLTIMO AVISO: … Por favor revisar este proceso.» y **no se manda nada más** de ese PC.
+4. El PC sigue apareciendo en `/estado` como ⚠️ hasta que lo borres o vuelva.
+5. Si vuelve a reportar: «✅ … volvió a reportar (avance X/Y)» y el contador empieza de cero.
+
+Un PC que **ya hizo todos sus casos** no entra en este ciclo (aparece como 🏁 y no hay alertas).
+El 15 se cambia con `/avisos 20`. **Sin Volume en Railway**, ese valor se pierde si la central se reinicia y vuelve a
+15 (o al valor de la variable `MAX_AVISOS`); para dejarlo fijo, cambia `MAX_AVISOS` en Railway.
+
+## Por qué a veces no llega el aviso final (PC KATHE, AUDITORIA 1)
+
+El aviso «terminó» se manda cuando la central ve que el PC pasó de «corriendo» a «parado». El programa del PC
+reporta cada 5 segundos mientras corre. Si cierran el programa (o apagan el PC) **justo al terminar**, antes del
+siguiente reporte, la central se queda con el último dato «corriendo, 380/380» y nunca ve el cambio.
+- **En la central (esta versión):** ese PC aparece como 🏁 «completó sin confirmar» y no hay falsas alertas.
+- **En el programa del PC (Armador de Casos 2.2):** ahora manda un reporte final al instante, al terminar y al cerrar.
+  Hay que actualizar el Armador en cada PC (con el botón «Actualizaciones» del programa).
 
 ## Primer uso
 
@@ -34,16 +150,19 @@ preguntas sirven solo si quieres consultar algo.
 | 🔁 Se cortó y arrancó otra | Una corrida fue reemplazada por otra |
 | ⛔ Corrida interrumpida | Se cortó antes de terminar, o el programa volvió en blanco |
 | 🛑 Corrida detenida | Alguien pulsó Detener |
-| 🏁 Corrida finalizada | Terminó (con el Excel) |
+| 🎉 Proceso terminado con éxito | Un PC terminó **sin errores** (mensaje destacado, con el Excel) |
+| 🏁 Terminó con N errores | Un PC terminó pero con errores: revisar |
 | ❌ Error / ⚠️ Advertencia | Un caso falla o requiere revisión |
 | 🚨 Sin avance | 5 minutos sin actividad en el registro; se repite cada 5 |
 | 🐢 Mismo caso | 10 minutos en un caso aunque haya actividad; se repite cada 10 |
 | ✅ Retomó actividad | Salió del atasco |
 | 🔌 Dejó de reportar | 3 minutos sin noticias de un PC |
-| 🔌 Sigue sin reportar | Cada 15 minutos, si dejó una corrida sin terminar |
-| ✅ Volvió a reportar | El PC reapareció |
+| 🔌 Sigue sin reportar | Cada 15 minutos, si dejó una corrida sin terminar (hasta el aviso 14) |
+| 🚨 Último aviso | El aviso 15 de un PC sin reportar; después no se manda más |
+| ✅ Volvió a reportar | El PC reapareció (dice el avance) y el contador de avisos se reinicia |
 | 📊 Avance | Cada 25 casos |
 | 💓 Resumen | Cuando pasan 30 minutos sin ningún otro aviso y hay PC corriendo |
+| 🆕 Versión nueva del Armador | Sale una release más nueva que la de algún PC (1 aviso; luego 1 recordatorio por día, máximo 3) |
 
 ## Si quieres cambiar algo (opcional)
 
@@ -55,6 +174,9 @@ preguntas sirven solo si quieres consultar algo.
 | Silenciar o reactivar avisos | «silencia los avisos» / «activa los avisos» (silenciar apaga **todas** las alertas) |
 | Cambiar los minutos de «mismo caso» | Variable `ALERTA_CASO_MIN` en Railway (0 lo apaga) |
 | Cambiar el recordatorio de PC caído | Variable `RECORDATORIO_MIN` en Railway (0 lo apaga) |
+| Cambiar cuántos avisos se mandan por PC con problema (sin reportar, sin avance, mismo caso) | `/avisos 20` (o variable `MAX_AVISOS` en Railway para dejarlo fijo) |
+| Cambiar cada cuánto se revisa si hay versión nueva del Armador (o apagarlo) | Variable `REVISAR_VERSION_HORAS` en Railway (6 por defecto; `0` = no avisar de versiones) |
+| Cambiar cuánto tardan en quitarse solos los ✅ terminados | Variable `OCULTAR_TERMINADOS_MIN` en Railway, en minutos (120 = 2 h; `0` = no se quitan solos) |
 | Consultar el estado | «cómo van todos», `/estado`, `/excel`, `/ayuda` |
 
 ## Dónde se guardan los ajustes
@@ -72,7 +194,8 @@ prioridad sobre las variables**. Si ya tenías un Volume, «sin avance» seguir�
 | No llega nada y tampoco responde | Abre `https://TU-CENTRAL/salud`; si no carga, revisa Railway |
 | Demasiadas alertas de atasco en casos pesados | Sube los minutos de «sin avance» o `ALERTA_CASO_MIN` |
 | Un PC aparece "sin reportar" | Apagado, sin internet o programa cerrado |
-| Un PC ya no existe | `/olvidar NOMBRE` |
+| Un PC ya no existe o ya no quieres verlo | `/borrar NOMBRE` (o `/olvidar NOMBRE`) |
+| Un PC dice "completó sin confirmar" | Ya hizo todos los casos; el programa no mandó el aviso final. Revisa su Excel y bórralo con `/borrar` |
 
 ## Límites
 
@@ -80,8 +203,10 @@ prioridad sobre las variables**. Si ya tenías un Volume, «sin avance» seguir�
   token inválido). Para cubrirlo, usa un monitor externo que revise `/salud` y comprueba que la
   respuesta diga `"telegram": true`.
 - La central solo sabe lo que cada PC le reporta; no ve la pantalla.
-- Los avisos de esta versión se probaron con una simulación, **no** con Telegram, Railway ni un PC
-  real.
+- Los avisos de esta versión se probaron con una simulación (PC en marcha, terminado, completó sin
+  confirmar, sin reportar y abandonado), **no** con Telegram, Railway ni un PC real. Los botones
+  «Sí, borrar / Cancelar» son lo más importante de probar con Telegram real: si algo falla, también sirve
+  responder SÍ o NO.
 
 ## Seguridad y privacidad
 
@@ -91,7 +216,9 @@ vive solo en Railway. Solo reciben avisos los chats vinculados.
 ## Para quien modifique el código
 
 - `servidor.py`: rutas HTTP y variables de entorno.
-- `central.py`: avisos (`_tick_pc`, `_vigilar_atasco`, `_vigilar_conexion`, `_avisar_fin`) y respuestas.
+- `central.py`: avisos (`_tick_pc`, `_vigilar_atasco`, `_vigilar_conexion`, `_avisar_fin`), los estados de un PC
+  (`_estado_pc`, `_completo`), `/estado` (`_estado_todos`, `_estado_uno`), `/borrar` y los botones (`_cmd_borrar`,
+  `_procesar_boton`) y respuestas.
 - `motor.py`: cliente de Telegram, intenciones y textos de ayuda.
 - Prueba local: define las variables y ejecuta `python servidor.py` (requiere `requirements.txt`).
   Usa un bot de pruebas: dos programas con el mismo token se pelean.

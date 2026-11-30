@@ -77,6 +77,59 @@ def nombre_pc_valido(n) -> str:
 def _clave_natural(t):
     return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", str(t))]
 
+SEP_MSG = "\n\x00\n"          # separa mensajes distintos dentro de un mismo texto (p. ej. /estado partido por grupos)
+SIN_CONFIRMAR_SEG = 600       # corrida COMPLETA + más de 10 min en silencio = «completó sin confirmar»
+MAX_AVISOS_DEFECTO = 15       # avisos de «sin reportar» por PC antes del ÚLTIMO AVISO
+REPO_ARMADOR_DEFECTO = "Cartera-SNet/ArmadorEsculapioTelegram"   # donde se publican las versiones del Armador (releases)
+REVISAR_VERSION_HORAS = 6          # cada cuánto se pregunta a GitHub si hay una versión nueva del Armador (0 = no revisar)
+MAX_RECORDATORIOS_VERSION = 3      # recordatorios (1 por día) mientras haya PC sin actualizar, después del primer aviso
+DIAS_PC_ABANDONADO = 7             # un PC que lleva más de esto sin reportar no cuenta como «falta actualizar»
+OCULTAR_TERMINADOS_MIN = 120  # un PC ✅ terminado se quita solo de /estado a las 2 h de terminar (0 = no se quita solo)
+_SI = ("si", "confirmo", "dale", "ok", "yes", "claro", "hazlo", "si borrar", "si borra", "si por favor")
+_NO = ("no", "cancelar", "cancela", "no gracias", "mejor no")
+
+def _version_tupla(texto) -> tuple:
+    """'v2.5.0' -> (2, 5, 0, 0). Ignora sufijos como '-beta'."""
+    base = re.split(r"[-+ ]", str(texto or "").strip().lstrip("vV"), maxsplit=1)[0]
+    nums = [int(n) for n in re.findall(r"\d+", base)][:4]
+    return tuple(nums + [0] * (4 - len(nums)))
+
+def _fmt_limite(minutos) -> str:
+    """120 → '2 h', 90 → '1 h 30 min', 45 → '45 min'."""
+    m = int(max(minutos or 0, 0))
+    if m < 60:
+        return f"{m} min"
+    return f"{m // 60} h" + (f" {m % 60} min" if m % 60 else "")
+
+def _fmt_hm(seg) -> str:
+    """'menos de 1 min', '12 min', '5 h 12 min'."""
+    seg = int(max(seg or 0, 0))
+    if seg < 60:
+        return "menos de 1 min"
+    if seg < 3600:
+        return f"{seg // 60} min"
+    h, m = divmod(seg // 60, 60)
+    return f"{h} h {m:02d} min"
+
+def _barra(pct, ancho=10) -> str:
+    llenos = max(0, min(ancho, int(round(ancho * pct / 100))))
+    return "▓" * llenos + "░" * (ancho - llenos)
+
+def _nombre_corto(nombre) -> str:
+    return str(nombre).replace(" - ", " · ")
+
+def _codigo_pc(nombre) -> str:
+    m = re.match(r"^\s*([A-Za-z]+\d+)\b", str(nombre))
+    return m.group(1) if m else str(nombre)
+
+# grupos de /estado, en orden. Los dos últimos solo salen si hay PC así (para que ninguno desaparezca de la lista)
+GRUPOS = [("marcha", "🔄", "EN MARCHA", "en marcha", "en marcha"),
+          ("terminado", "✅", "TERMINADOS", "terminado", "terminados"),
+          ("sin_confirmar", "🏁", "COMPLETARON SIN CONFIRMAR", "sin confirmar", "sin confirmar"),
+          ("sin_reportar", "⚠️", "SIN REPORTAR (revisar)", "sin reportar", "sin reportar"),
+          ("detenido", "⏸️", "DETENIDOS O INTERRUMPIDOS", "detenido", "detenidos"),
+          ("reposo", "💤", "EN REPOSO", "en reposo", "en reposo")]
+
 class Pc:
     def __init__(self, nombre):
         self.nombre = nombre
@@ -88,6 +141,12 @@ class Pc:
         self.avisar_offline = False     # no avisar "dejó de reportar" de un PC en reposo que solo conocemos del disco
         self.corria = False             # ¿tenía una corrida en marcha? (sobrevive a un reinicio de la central)
         self.t_aviso_off = 0.0
+        self.n_avisos_off = 0           # avisos de «sin reportar» ya mandados en esta caída (el 1.º es «dejó de reportar»)
+        self.agotado = False            # ya se mandó el ÚLTIMO AVISO: no se manda nada más de este PC
+        self.oculto = False             # borrado con /borrar mientras seguía reportando (reaparece si arranca una corrida nueva)
+        self.oculto_firma = None
+        self.fin_visto = None           # cuándo vimos por primera vez que terminó (si el PC no manda su hora de fin)
+        self.inicio_visto = None        # cuándo vimos arrancar la corrida (si el PC no manda su hora de inicio)
         self.cmds = []                  # órdenes por entregar
         self.enviados = {}              # id → orden entregada, esperando resultado
 
@@ -107,6 +166,11 @@ class Central:
         self._stop = threading.Event()
         self._salida = queue.Queue()
         self._pend_detener = {}
+        self.ver = {"ultima": "", "etiqueta": "", "notas": "", "t_consulta": 0.0, "error": "",      # versión nueva del Armador
+                    "avisada": "", "n_rec": 0, "t_aviso": 0.0}
+        self.traer_release = self._traer_release_http         # (las pruebas lo reemplazan por uno falso)
+        self._ver_hilo, self._t_prox_ver, self._t_arranque = False, None, self.ahora()
+        self._pend_borrar, self._ult_borrar = {}, {}          # confirmaciones de /borrar (token → datos) y la última de cada chat
         self._intentos, self._aviso_privado, self._aviso_bloqueo = {}, {}, {}
         self._hist, self._ult_ia = {}, {}
         self._ia_uso = {"fecha": "", "n": 0}
@@ -130,10 +194,12 @@ class Central:
             return
         self.chats_dato = set(int(c) for c in d.get("chats", []) if str(c).lstrip("-").isdigit())
         aj = d.get("ajustes", {})
-        for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos"):
+        for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off"):
             if k in aj:
                 self.cfg[k] = _ent(aj[k], self.cfg.get(k))
         self.avisos_activos = bool(aj.get("avisos_activos", True))
+        va = d.get("version_armador") or {}
+        self.ver.update(avisada=_txt(va.get("avisada"), 20), n_rec=_ent(va.get("n_rec")), t_aviso=_flt(va.get("t_aviso")) or 0.0)
         for nombre, v in (d.get("pcs") or {}).items():
             pc = Pc(nombre)
             pc.last_seen, pc.version = _flt(v.get("last_seen")), _txt(v.get("version"), 20)
@@ -150,7 +216,8 @@ class Central:
             ruta.parent.mkdir(parents=True, exist_ok=True)
             with self.lock:
                 d = {"chats": sorted(self.chats_dato),
-                     "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos")}},
+                     "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off")}},
+                     "version_armador": {k: self.ver[k] for k in ("avisada", "n_rec", "t_aviso")},
                      "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p)} for n, p in self.pcs.items()}}
             tmp = Path(str(ruta) + ".tmp")
             tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -163,8 +230,8 @@ class Central:
     def chats(self):
         return sorted(self.chats_env | self.chats_dato)
 
-    def _enviar(self, chat, texto):
-        self._salida.put(("msg", chat, texto))
+    def _enviar(self, chat, texto, botones=None):
+        self._salida.put(("msg", chat, texto, botones))
 
     def _enviar_doc(self, chat, nombre, datos, caption=""):
         self._salida.put(("doc", chat, nombre, datos, caption))
@@ -186,11 +253,16 @@ class Central:
 
     def _entregar(self, item, stop):
         """Envía con reintentos (unos 4 min en total): un corte breve de Telegram no debe perder una alerta."""
-        espera = 1.5
+        espera, hechas = 1.5, 0
         for intento in range(10):
             try:
                 if item[0] == "msg":
-                    self.api.send_message(item[1], item[2])
+                    partes = [t for t in str(item[2]).split(SEP_MSG) if t.strip()] or [""]
+                    for i, parte in enumerate(partes):             # un texto puede traer varios mensajes (p. ej. /estado)
+                        if i < hechas:                              # si hubo un reintento, no se repiten los que ya salieron
+                            continue
+                        self.api.send_message(item[1], parte, item[3] if (len(item) > 3 and i == len(partes) - 1) else None)
+                        hechas = i + 1
                 else:
                     self.api.send_document(item[1], item[2], item[3], item[4])
                 return
@@ -214,7 +286,7 @@ class Central:
                     {"command": "estado", "description": "Cómo van todos los PC"}, {"command": "pcs", "description": "PC conectados"},
                     {"command": "errores", "description": "Errores de la corrida"}, {"command": "faltantes", "description": "Casos sin HS/OGA"},
                     {"command": "excel", "description": "Pedir el Excel"}, {"command": "detener", "description": "Detener un PC"},
-                    {"command": "ayuda", "description": "Qué puedo preguntar"}]}, timeout=15)
+                    {"command": "version", "description": "Versión del Armador en cada PC"}, {"command": "ayuda", "description": "Qué puedo preguntar"}]}, timeout=15)
             except ErrorTelegram:
                 pass
             return True, f"Conectado como @{me.get('username')}"
@@ -295,10 +367,19 @@ class Central:
             volvio = pc.offline
             pc.snap, pc.last_seen, pc.version = snap, ahora, _txt(version, 20)
             pc.avisar_offline, pc.offline = True, False
+            if pc.oculto and (snap["running"] or snap["inicio_ts"] != pc.oculto_firma):
+                pc.oculto = False                                  # un PC borrado reaparece solo si arranca una corrida nueva
+            if snap["running"]:
+                if snap["inicio_ts"] is None and pc.inicio_visto is None:
+                    pc.inicio_visto = ahora                        # el PC no manda su hora de inicio: se guarda desde ahora
+            else:
+                pc.inicio_visto = None
             if volvio:
                 if pc.av:
                     pc.av.update(t_act=ahora, t_caso=ahora)
-                self.notificar(f"✅ {nombre} volvió a reportar.")
+                nn = self.f._num(snap)
+                pc.n_avisos_off, pc.agotado = 0, False             # el contador de «sin reportar» empieza de cero
+                self.notificar(f"✅ {_nombre_corto(nombre)} volvió a reportar" + (f" (avance {nn['procesados']}/{nn['total']})." if snap["total"] else "."))
             self._tick_pc(pc)           # se evalúa CADA foto: un inicio o un fin no se escapa entre dos revisiones
             cmds, pc.cmds = pc.cmds, []
             for c in cmds:
@@ -358,6 +439,9 @@ class Central:
         return (m.group(1).lower(), m.group(2).strip()) if m else (None, "")
 
     def _procesar_update(self, upd):
+        if upd.get("callback_query"):
+            self._procesar_boton(upd["callback_query"])
+            return
         msg = upd.get("message") or {}
         chat = (msg.get("chat") or {}).get("id")
         texto = (msg.get("text") or "").strip()
@@ -369,6 +453,31 @@ class Central:
         r = self.responder(chat, texto)
         if r:
             self._enviar(chat, r)
+
+    def _procesar_boton(self, cb):
+        """Alguien pulsó un botón del bot (hoy: «Sí, borrar» / «Cancelar» de /borrar)."""
+        cid = cb.get("id")
+        mensaje = cb.get("message") or {}
+        chat, msg_id = (mensaje.get("chat") or {}).get("id"), mensaje.get("message_id")
+        def contestar(txt=""):
+            try:
+                self.api.responder_boton(cid, txt)
+            except Exception:
+                pass
+        if chat is None or chat not in self.chats():
+            contestar("No autorizado")
+            return
+        m = re.fullmatch(r"borrar:(si|no):([0-9a-f]{6})", str(cb.get("data") or ""))
+        if not m:
+            contestar()
+            return
+        try:
+            self.api.quitar_botones(chat, msg_id)                  # que no se pueda pulsar dos veces
+        except Exception:
+            pass
+        accion, token = m.groups()
+        contestar("Listo" if accion == "si" else "Cancelado")
+        self._enviar(chat, self._resolver_borrado(chat, token, accion == "si"))
 
     def _no_autorizado(self, chat, texto):
         cmd, arg = self._comando(texto)
@@ -438,6 +547,11 @@ class Central:
                     return self._ejecutar_detener(chat, nombres)
                 if n in ("no", "cancelar", "cancela", "no gracias", "mejor no"):
                     return "👍 Listo, no detengo nada."
+        tok = self._ult_borrar.get(chat)
+        if tok and tok in self._pend_borrar and not t.startswith("/"):    # ¿confirma /borrar escribiendo SÍ o NO?
+            nn = _norm(t)
+            if nn in _SI or nn in _NO:
+                return self._resolver_borrado(chat, tok, nn in _SI)
         if t.startswith("/"):
             cmd, arg = self._comando(t)
             return self._por_comando(chat, cmd, arg)
@@ -469,15 +583,30 @@ class Central:
             return self._r_casos(chat, c) if c else "Escribe el número: /caso 499330"
         if cmd == "ia":
             return self._ia(chat, arg) or "No hay clave de IA configurada en la central (variable ANTHROPIC_API_KEY)."
+        if cmd in ("estado", "status", "resumen"):
+            return self._estado_uno(arg) if arg.strip() else self._estado_todos()
+        if cmd in ("version", "versiones", "actualizacion", "actualizaciones"):
+            return self._r_version()
+        if cmd == "borrar":
+            return self._cmd_borrar(chat, arg)
         if cmd == "avisos":
-            a = arg.lower()
-            if a in ("on", "si", "sí", "activar", "1"):
+            a = arg.lower().strip()
+            if a.isdigit() and a != "0":                          # /avisos 20 → tope de avisos de «sin reportar» por PC
+                v = int(a)
+                if v < 2:
+                    return "El mínimo es 2 avisos (el primero y el último). Usa /avisos 2 o más."
+                self.cfg["max_avisos_off"] = min(v, 99); self._sucio = True
+                nota = "" if self.cfg.get("data_dir") else " (Sin Volume en Railway, si me reinicio vuelvo al valor de la variable MAX_AVISOS.)"
+                return (f"👌 Listo: de cada PC sin reportar con una corrida sin terminar mandaré hasta {min(v, 99)} avisos y luego un ÚLTIMO AVISO. Vale para «sin reportar», «sin avance» y «mismo caso»." + nota)
+            if a in ("on", "si", "sí", "activar"):
                 self.avisos_activos = True; self._sucio = True
                 return "🔔 Avisos automáticos activados."
             if a in ("off", "no", "silenciar", "0"):
                 self.avisos_activos = False; self._sucio = True
                 return "🔕 Avisos automáticos silenciados (sigo respondiendo tus preguntas)."
-            return f"Avisos: {'activados 🔔' if self.avisos_activos else 'silenciados 🔕'}. Usa /avisos on o /avisos off."
+            tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
+            return (f"Avisos: {'activados 🔔' if self.avisos_activos else 'silenciados 🔕'}. De cada PC con problema («sin reportar», «sin avance» o «mismo caso») mando hasta {tope} avisos y luego un ÚLTIMO AVISO.\n"
+                    "Usa /avisos 20 para cambiar ese número, o /avisos on · /avisos off.")
         mapa = {"estado": "estado", "status": "estado", "resumen": "estado", "actual": "actual", "eta": "eta", "tiempo": "eta",
                 "errores": "errores", "exitosos": "exitosos", "faltantes": "faltantes", "advertencias": "advertencias",
                 "pendientes": "pendientes", "excel": "excel", "detener": "detener", "log": "log", "ruta": "ruta",
@@ -539,17 +668,243 @@ class Central:
         return ""
 
     # ── respuestas ────────────────────────────────────────────
+    # ── /estado (todos y uno) y /borrar ───────────────────────
+    def _visibles(self):
+        return [p for p in self._orden_pcs(self.pcs.values()) if not p.oculto]
+
+    def _inicio_pc(self, pc):
+        return (pc.snap or {}).get("inicio_ts") or pc.inicio_visto
+
+    def _eta_pc(self, pc):
+        """Segundos que faltan, con el ritmo del PC (promedio de sus últimos casos; si no hay, el ritmo desde que empezó)."""
+        s = pc.snap
+        if not s or not s["running"]:
+            return None
+        n = self.f._num(s)
+        if n["eta"] is not None:
+            return n["eta"]
+        ini = self._inicio_pc(pc)
+        if ini and n["procesados"] > 0 and n["restantes"] > 0:
+            return (self.ahora() - ini) / n["procesados"] * n["restantes"]
+        return None
+
+    def _bloque_pc(self, pc, est):
+        s = self._snap_de(pc)
+        n = self.f._num(s)
+        sin = (self.ahora() - pc.last_seen) if pc.last_seen is not None else None
+        completo = est in ("terminado", "sin_confirmar")
+        hechos = s["total"] if completo else n["procesados"]
+        pct = 100 if completo else n["pct"]
+        tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
+        L = [f"▸ {_nombre_corto(pc.nombre)}"]
+        if est == "reposo":
+            L.append("  💤 sin corrida" + (f" · reportó hace {_fmt_hm(sin)}" if sin is not None else ""))
+            return L
+        L.append(f"  {_barra(pct)} {pct:>3} %  ·  {hechos}/{s['total']}")
+        conteo = f"✅{n['ok']}  ❌{n['err']}"
+        if est == "marcha":
+            L.append(f"  {conteo}" + (f"  ·  reportó hace {_fmt_hm(sin)}" if sin is not None else ""))
+            eta = self._eta_pc(pc)
+            if eta is not None:
+                L.append(f"  ⏳ Termina en ~{_fmt_hm(eta)}")
+        elif est == "terminado":
+            L.append(f"  {conteo}  ·  " + (f"duró {_fmt_hm(n['transcurrido'])}" if n["transcurrido"] is not None else "terminó"))
+        elif est == "sin_confirmar":
+            L.append(f"  {conteo}  ·  último reporte hace {_fmt_hm(sin)}")
+        elif est == "detenido":
+            L.append(f"  {conteo}  ·  se detuvo en el caso {s.get('caso_actual') or '?'}")
+        else:                                                      # sin reportar
+            L.append("  " + (f"hace {_fmt_hm(sin)} sin reportar" if sin is not None else "sin datos") + f"  ·  avisos: {pc.n_avisos_off} de {tope}")
+            L.append(f"  🗑 /borrar {_codigo_pc(pc.nombre)}")
+        return L
+
+    def _estado_todos(self, targets=None):
+        pcs = [p for p in (targets if targets is not None else self._visibles()) if not p.oculto]
+        if not pcs:
+            return self._r_pcs()
+        pcs = self._orden_pcs(pcs)
+        grupos = {g[0]: [] for g in GRUPOS}
+        for p in pcs:
+            grupos[self._estado_pc(p)].append(p)
+        hora = datetime.fromtimestamp(self.ahora()).strftime("%H:%M")
+        cuentas = []
+        for k, icono, _t, sing, plural in GRUPOS:
+            c = len(grupos[k])
+            if c:
+                cuentas.append(f"{icono} {c} {sing if c == 1 else plural}")
+        cabecera = f"📊 Estado · {hora}\n{len(pcs)} PC · " + " · ".join(cuentas)
+        linea, limite = "\n──────────────\n", 3500
+        mensajes, actual, solo_resumen = [], cabecera, True
+        for k, icono, titulo, _s, _p in GRUPOS:
+            if not grupos[k]:
+                continue
+            bloques = ["\n".join(self._bloque_pc(p, k)) for p in grupos[k]]
+            encabezado = f"{icono} {titulo} ({len(bloques)})"
+            lim_h = int(self.cfg.get("ocultar_terminados_min", OCULTAR_TERMINADOS_MIN) or 0)
+            if k == "terminado" and lim_h > 0:
+                encabezado += f" · se quitan solos a las {_fmt_limite(lim_h)} de terminar"
+            texto = encabezado + "\n\n" + "\n\n".join(bloques)
+            if len(actual) + len(linea) + len(texto) <= limite:
+                actual += linea + texto
+                solo_resumen = False
+                continue
+            prefijo = ""
+            if solo_resumen:                                       # el resumen nunca va solo: se queda pegado al primer grupo
+                prefijo = actual + linea
+            else:
+                mensajes.append(actual)                            # no cabe: el grupo empieza otro mensaje
+            solo_resumen = False
+            if len(prefijo) + len(texto) <= limite:
+                actual = prefijo + texto
+                continue
+            trozo = prefijo + encabezado + "\n\n"                 # un grupo enorme se parte por bloques
+            for b in bloques:
+                if len(trozo) + len(b) > limite and trozo.strip():
+                    mensajes.append(trozo.rstrip())
+                    trozo = f"{encabezado} (cont.)\n\n"
+                trozo += b + "\n\n"
+            actual = trozo.rstrip()
+        extra = self._linea_version_estado()
+        if extra:
+            actual += "\n\n" + extra
+        mensajes.append(actual)
+        return SEP_MSG.join(m for m in mensajes if m.strip())
+
+    def _buscar_pcs(self, arg):
+        """PC visibles cuyo nombre o código coincide (una parte basta). Exacto primero."""
+        q = _norm(arg)
+        if not q:
+            return []
+        vis = self._visibles()
+        exactos = [p for p in vis if q in (_norm(p.nombre), _norm(_codigo_pc(p.nombre)))]
+        return exactos or [p for p in vis if q in _norm(p.nombre)]
+
+    def _opciones(self, arg, cands):
+        return (f"Hay {len(cands)} PC que coinciden con «{arg}»:\n" + "\n".join(f"• {_nombre_corto(p.nombre)}" for p in cands)
+                + f"\nEscribe el nombre completo o el código (ej. {_codigo_pc(cands[0].nombre)}).")
+
+    def _estado_uno(self, arg):
+        cands = self._buscar_pcs(arg)
+        if not cands:
+            return f"No encontré ningún PC que coincida con «{arg}». Escribe /estado para ver todos."
+        if len(cands) > 1:
+            return self._opciones(arg, cands)
+        pc = cands[0]
+        est = self._estado_pc(pc)
+        s = self._snap_de(pc)
+        n = self.f._num(s)
+        ahora = self.ahora()
+        icono, titulo = next((i, t) for k, i, t, _a, _b in GRUPOS if k == est)
+        completo = est in ("terminado", "sin_confirmar")
+        pct, hechos = (100, s["total"]) if completo else (n["pct"], n["procesados"])
+        tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
+        L = [f"🖥️ {_nombre_corto(pc.nombre)} — {icono} {titulo}"]
+        if est != "reposo":
+            L += [f"{_barra(pct)} {pct} %  ·  {hechos}/{s['total']}", f"✅{n['ok']}  ❌{n['err']}"]
+        ini = self._inicio_pc(pc)
+        if ini:
+            dt = datetime.fromtimestamp(ini)
+            dia = "hoy" if dt.date() == datetime.fromtimestamp(ahora).date() else dt.strftime("%d/%m")
+            L.append(f"Inicio: {dia} {dt.strftime('%H:%M')}" + (f"  ·  lleva {_fmt_hm(ahora - ini)}" if est == "marcha" else ""))
+        if est == "terminado" and n["transcurrido"] is not None:
+            L.append(f"Duración: {_fmt_hm(n['transcurrido'])}")
+        if pc.last_seen is not None:
+            L.append(f"Último reporte: hace {_fmt_hm(ahora - pc.last_seen)} ({datetime.fromtimestamp(pc.last_seen).strftime('%H:%M')})")
+        L.append(f"Avisos enviados: {pc.n_avisos_off} de {tope}")
+        if est == "marcha":
+            L.append(f"Caso actual: {s.get('caso_actual') or '?'} — {etapa_desde_logs(s['logs'])}")
+            eta = self._eta_pc(pc)
+            if eta is not None:
+                L.append(f"⏳ Termina en ~{_fmt_hm(eta)}")
+        if est == "sin_confirmar":
+            L.append("El programa no mandó el aviso final, pero ya hizo todos los casos.")
+        if est == "sin_reportar":
+            L.append(f"🗑 /borrar {_codigo_pc(pc.nombre)}")
+        return "\n".join(L)
+
+    def _quitar(self, pc):
+        """Lo saca de la lista. Si sigue reportando (terminado y abierto) queda oculto hasta que arranque una corrida nueva;
+        si no, se olvida del todo."""
+        with self.lock:
+            en_linea = (not pc.offline) and pc.last_seen is not None and (self.ahora() - pc.last_seen) < 120 and pc.snap is not None
+            if en_linea:
+                pc.oculto, pc.oculto_firma = True, pc.snap.get("inicio_ts")
+            else:
+                self.pcs.pop(pc.nombre, None)
+            self._sucio = True
+
+    def _ejecutar_borrado(self, nombres):
+        borrados, en_marcha = [], []
+        for nombre in nombres:
+            pc = self.pcs.get(nombre)
+            if pc is None:
+                continue
+            if self._estado_pc(pc) == "marcha":                    # NUNCA se borra un PC en marcha
+                en_marcha.append(_nombre_corto(nombre))
+                continue
+            self._quitar(pc)
+            borrados.append(_nombre_corto(nombre))
+        partes = [f"🗑️ Borré {len(borrados)} PC: " + ", ".join(borrados) + "." if borrados else "No borré ningún PC."]
+        if en_marcha:
+            partes.append("No borré (están en marcha): " + ", ".join(en_marcha) + ".")
+        return "\n".join(partes)
+
+    def _cmd_borrar(self, chat, arg):
+        vis = self._visibles()
+        sin_rep = [p for p in vis if self._estado_pc(p) == "sin_reportar"]
+        nota = (f"\nQuedan {len(sin_rep)} ⚠️ sin reportar: se borran de a uno con /borrar NOMBRE (te pido confirmación)." if sin_rep else "")
+        if not arg.strip():
+            fuera = [p for p in vis if self._estado_pc(p) in ("terminado", "sin_confirmar")]
+            if not fuera:
+                return "No hay PC terminados ni «completó sin confirmar» para borrar." + nota
+            return self._ejecutar_borrado([p.nombre for p in fuera]) + nota
+        cands = self._buscar_pcs(arg)
+        if not cands:
+            return f"No encontré ningún PC que coincida con «{arg}». Escribe /estado para ver la lista."
+        if len(cands) > 1:
+            return self._opciones(arg, cands)
+        pc = cands[0]
+        est = self._estado_pc(pc)
+        if est == "marcha":
+            return f"No borro «{_nombre_corto(pc.nombre)}»: está en marcha. Solo se borran los que no están corriendo."
+        if est != "sin_reportar":
+            return self._ejecutar_borrado([pc.nombre])
+        token = secrets.token_hex(3)                                # sin reportar: confirmación con botones
+        self._pend_borrar[token] = {"chat": chat, "nombres": [pc.nombre], "t": self.ahora()}
+        self._ult_borrar[chat] = token
+        s = self._snap_de(pc)
+        sin = _fmt_hm(self.ahora() - pc.last_seen) if pc.last_seen is not None else "mucho tiempo"
+        self._enviar(chat, f"⚠️ ¿Seguro que quieres borrar «{_nombre_corto(pc.nombre)}» de la lista?\n"
+                           f"Lleva {sin} sin reportar (último dato: {self.f._num(s)['procesados']}/{s['total']}). Si vuelve a reportar, aparecerá de nuevo.\n"
+                           "Pulsa un botón (o responde SÍ / NO).",
+                     [{"text": "Sí, borrar", "callback_data": f"borrar:si:{token}"}, {"text": "Cancelar", "callback_data": f"borrar:no:{token}"}])
+        return ""
+
+    def _resolver_borrado(self, chat, token, acepta) -> str:
+        pend = self._pend_borrar.pop(token, None)
+        if self._ult_borrar.get(chat) == token:
+            self._ult_borrar.pop(chat, None)
+        if not pend or pend["chat"] != chat or self.ahora() - pend["t"] > 300:
+            return "⌛ Esa confirmación ya venció. Vuelve a escribir /borrar NOMBRE."
+        if not acepta:
+            return "👍 Listo, no borré nada."
+        return self._ejecutar_borrado(pend["nombres"])
+
     def _r_ayuda(self):
-        return ("🤖 Soy el asistente de Armador de Casos. Veo todos los PC conectados. Pregúntame con tus palabras, por ejemplo:\n"
-                "• «¿cómo van todos?» / «¿cómo va Valle 1?» / «¿qué PC están en línea?»\n"
-                "• «¿en qué caso está?» / «¿cuánto falta?» / «¿a qué hora termina?»\n"
-                "• «¿hay errores?» / «¿qué casos no traen historia del servicio?»\n"
-                "• «¿qué pasó con el 456269?» (te digo en qué PC está)\n"
-                "• «pásame el Excel de Valle 1» · «últimos mensajes de Valle 2»\n"
-                "• «para Valle 1» / «para todos» (pide confirmación)\n"
-                "• «¿cómo funciona…?» / «¿qué significa…?»: te explico el proceso\n"
-                "• «avísame cada 10 casos» · «silencia los avisos»\n"
-                "Comandos: /estado /pcs /errores /faltantes /pendientes /caso N /excel /log /detener /avisos on|off")
+        tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
+        lim = int(self.cfg.get("ocultar_terminados_min", OCULTAR_TERMINADOS_MIN) or 0)
+        auto = (f"(Los ✅ terminados también se quitan solos {_fmt_limite(lim)} después de terminar.)\n" if lim > 0 else "")
+        return ("🤖 Comandos:\n\n"
+                "/estado — cómo van todos los PC, por grupos\n"
+                "/estado NOMBRE — detalle de un PC (parte del nombre o el código, ej. /estado SNET100)\n"
+                "/borrar — quita de la lista los PC terminados y los que completaron sin confirmar\n"
+                + auto +
+                "/borrar NOMBRE — quita solo ese PC (un PC en marcha nunca se borra)\n"
+                "/version — qué versión del Armador tiene cada PC y si hay una nueva (yo aviso solo cuando sale una)\n"
+                f"/avisos N — cuántos avisos se mandan por PC con problema antes del último (ahora: {tope})\n"
+                "/ayuda — este mensaje\n\n"
+                "También puedes escribirme con tus palabras (ej. «cómo van todos», «pásame el Excel de SNET018»).\n"
+                "Otros comandos: /pcs /errores /faltantes /pendientes /caso N /excel /log /detener /olvidar /avisos on|off")
 
     def _r_no_entendi(self):
         extra = "" if self.cfg.get("anthropic_api_key") else "\n(Si la central tiene una clave de IA, también respondo preguntas más abiertas.)"
@@ -574,6 +929,8 @@ class Central:
         s = pc.snap
         n = self.f._num(s)
         if pc.offline:
+            if self._estado_pc(pc) == "sin_confirmar":
+                return f"• {pc.nombre} — 🏁 completó {n['total']}/{n['total']}, sin confirmación final ({self._estado_conexion(pc)})"
             return f"• {pc.nombre} — 🔌 {self._estado_conexion(pc)} · último dato: {n['procesados']}/{n['total']}"
         if s["running"]:
             extra = f" · quedan ~{n['restantes']} ≈ {_fmt_dur(n['eta'])}" if n["eta"] else ""
@@ -583,7 +940,7 @@ class Central:
         return f"• {pc.nombre} — 💤 en reposo"
 
     def _r_pcs(self):
-        pcs = self._orden_pcs(self.pcs.values())
+        pcs = self._visibles()
         if not pcs:
             return ("Todavía no se ha conectado ningún PC. En cada PC: botón Telegram → URL de la central, clave y un nombre (ej. «Valle 1»).")
         en_linea = [p for p in pcs if not p.offline and p.last_seen is not None and p.snap is not None]
@@ -610,9 +967,7 @@ class Central:
             return self._r_pcs()
         multi = len(self.pcs) > 1
         if k == "estado" and len(targets) > 1:
-            en_marcha = sum(1 for p in targets if p.snap and p.snap["running"] and not p.offline)
-            sin = sum(1 for p in targets if p.offline or p.snap is None)
-            return f"🖥️ {len(targets)} PC · {en_marcha} en marcha · {sin} sin reportar\n" + "\n".join(self._linea_pc(p) for p in targets)
+            return self._estado_todos(targets)
         f = self.f
         fn = {"estado": f._r_estado, "actual": f._r_actual, "eta": f._r_eta, "transcurrido": f._r_transcurrido,
               "errores": (lambda s: f._r_errores(s, maximo=6 if len(targets) > 1 else 15)), "exitosos": f._r_exitosos,
@@ -767,11 +1122,169 @@ class Central:
             with self.lock:
                 self._vigilar_conexion(pc, ahora, off_min, recordar)
                 self._tick_pc(pc)
+                self._ocultar_terminado(pc, ahora)
         self._vencer_ordenes(pcs, ahora)
         latido = int(self.cfg.get("latido_minutos") or 0)
         marcha = [p for p in pcs if p.snap and p.snap["running"] and not p.offline]
         if marcha and latido and ahora - self._t_msg >= latido * 60:
             self.notificar("💓 Resumen de los PC en marcha:\n" + "\n".join(self._linea_pc(p) for p in self._orden_pcs(marcha)))
+        self._vigilar_version(ahora)
+
+    # ── versión nueva del Armador (GitHub Releases) ───────────
+    def _traer_release_http(self):
+        """(etiqueta, novedades, ¿trae el .exe?) de la última release del Armador. Lanza excepción si no se pudo consultar."""
+        repo = self.cfg.get("repo_armador") or REPO_ARMADOR_DEFECTO
+        base = str(self.cfg.get("github_api") or "https://api.github.com").rstrip("/")
+        req = urllib.request.Request(f"{base}/repos/{repo}/releases/latest",
+                                     headers={"User-Agent": "ArmadoEsculapio-Central", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.loads(r.read(2_000_000).decode("utf-8", "replace"))
+        assets = [a for a in (d.get("assets") or []) if isinstance(a, dict)]
+        return str(d.get("tag_name") or "").strip(), str(d.get("body") or "").strip(), any(str(a.get("name") or "").lower().endswith(".exe") for a in assets)
+
+    def _pcs_por_version(self):
+        """(al día, desactualizados, sin dato) con respecto a la última versión conocida. Ignora PC abandonados."""
+        ultima = _version_tupla(self.ver["ultima"])
+        ahora, al_dia, viejos, sin = self.ahora(), [], [], []
+        with self.lock:
+            for p in self._orden_pcs(list(self.pcs.values())):
+                if p.last_seen is None or ahora - p.last_seen > DIAS_PC_ABANDONADO * 86400:
+                    continue
+                if not p.version:
+                    sin.append(p)
+                elif _version_tupla(p.version) < ultima:
+                    viejos.append(p)
+                else:
+                    al_dia.append(p)
+        return al_dia, viejos, sin
+
+    def _lista_viejos(self, viejos, tope=12):
+        l = [f"• {_nombre_corto(p.nombre)} — v{p.version}" for p in viejos[:tope]]
+        if len(viejos) > tope:
+            l.append(f"… y {len(viejos) - tope} más")
+        return "\n".join(l)
+
+    def _texto_version_nueva(self, viejos, recordatorio=0):
+        v = self.ver
+        if recordatorio:
+            ultimo = " (último recordatorio)" if recordatorio >= MAX_RECORDATORIOS_VERSION else ""
+            cab = f"⏰ Recordatorio {recordatorio}/{MAX_RECORDATORIOS_VERSION}{ultimo}: la versión {v['ultima']} del Armador sigue sin instalarse en {len(viejos)} PC."
+        else:
+            cab = f"🆕 Hay una versión nueva del Armador: {v['ultima']}"
+        notas = ("\n\nNovedades:\n" + v["notas"][:600] + ("…" if len(v["notas"]) > 600 else "")) if (v["notas"] and not recordatorio) else ""
+        return (f"{cab}{notas}\n\nFalta actualizar ({len(viejos)}):\n{self._lista_viejos(viejos)}\n\n"
+                "Cómo: en cada PC abre el Armador → botón Actualizaciones → Buscar actualizaciones. "
+                "(No se puede actualizar con una corrida en marcha.)")
+
+    def _revisar_version(self, forzar=False):
+        """Pregunta a GitHub por la última versión. Si es nueva y hay PC sin actualizar: UN aviso y hasta 3 recordatorios
+        (uno por día). `forzar` (el comando /version) solo actualiza el dato: no manda avisos."""
+        ahora = self.ahora()
+        try:
+            etiqueta, notas, tiene_exe = self.traer_release()
+        except Exception as e:
+            with self.lock:
+                self.ver.update(t_consulta=ahora, error="No pude consultar GitHub (" + _txt(e, 80) + ").")
+            return False
+        with self.lock:
+            self.ver.update(t_consulta=ahora, error="")
+            if not etiqueta or not tiene_exe:                  # una release sin .exe no es una versión del Armador
+                self.ver["error"] = "La última release de GitHub no trae el .exe del Armador."
+                return False
+            ultima = etiqueta.lstrip("vV")
+            self.ver.update(ultima=ultima, etiqueta=etiqueta, notas=notas)
+        if forzar or not self.avisos_activos or not self.chats():
+            return True
+        _ok, viejos, _sin = self._pcs_por_version()
+        if not viejos:
+            return True
+        with self.lock:
+            if self.ver["avisada"] != ultima:                   # primera vez que se ve esta versión
+                self.ver.update(avisada=ultima, n_rec=0, t_aviso=ahora)
+                texto = self._texto_version_nueva(viejos)
+            elif self.ver["n_rec"] < MAX_RECORDATORIOS_VERSION and ahora - self.ver["t_aviso"] >= 86400:
+                self.ver["n_rec"] += 1
+                self.ver["t_aviso"] = ahora
+                texto = self._texto_version_nueva(viejos, self.ver["n_rec"])
+            else:
+                return True
+            self._sucio = True
+        self.notificar(texto)
+        return True
+
+    def _vigilar_version(self, ahora, en_hilo=True):
+        horas = self.cfg.get("revisar_version_horas", REVISAR_VERSION_HORAS)
+        if not horas or int(horas) <= 0 or self._ver_hilo:
+            return
+        if self._t_prox_ver is None:                            # tras arrancar se espera un poco: que los PC alcancen a reportar su versión
+            self._t_prox_ver = self._t_arranque + 180
+        if ahora < self._t_prox_ver:
+            return
+        self._t_prox_ver = ahora + int(horas) * 3600
+        self._ver_hilo = True
+        def trabajo():
+            try:
+                if not self._revisar_version():
+                    self._t_prox_ver = self.ahora() + 1800      # si falló, reintenta en media hora
+            except Exception as e:
+                self.log(f"Revisión de versión: {e}", "warn")
+            finally:
+                self._ver_hilo = False
+        if en_hilo:
+            threading.Thread(target=trabajo, daemon=True).start()
+        else:
+            trabajo()
+
+    def _r_version(self):
+        v = self.ver
+        if self.ahora() - v["t_consulta"] > 60:
+            self._revisar_version(forzar=True)
+        if not v["ultima"]:
+            return "🔄 " + (v["error"] or "Todavía no sé cuál es la última versión del Armador.") + " Prueba de nuevo en un rato."
+        al_dia, viejos, sin = self._pcs_por_version()
+        hace = _fmt_dur(self.ahora() - v["t_consulta"]) if v["t_consulta"] else "?"
+        L = ["🔄 Versión del Armador", f"Última publicada: {v['ultima']} (consultada hace {hace})" + (f"\n⚠️ {v['error']}" if v["error"] else "")]
+        if viejos:
+            L.append(f"\n🆕 Falta actualizar ({len(viejos)}):\n{self._lista_viejos(viejos, 20)}")
+        if al_dia:
+            L.append(f"\n✅ Al día ({len(al_dia)}): " + ", ".join(_nombre_corto(p.nombre) for p in al_dia[:20]))
+        if sin:
+            L.append(f"\n❔ Sin dato de versión ({len(sin)}): " + ", ".join(_nombre_corto(p.nombre) for p in sin[:20]))
+        if not (viejos or al_dia or sin):
+            L.append("\nNingún PC ha reportado todavía.")
+        if viejos:
+            L.append("\nCómo: en cada PC abre el Armador → Actualizaciones → Buscar actualizaciones.")
+        return "\n".join(L)
+
+    def _linea_version_estado(self):
+        """Una línea para el final de /estado cuando hay una versión nueva sin instalar ('' si no hay nada que decir)."""
+        if not self.ver["ultima"]:
+            return ""
+        _a, viejos, _s = self._pcs_por_version()
+        if not viejos:
+            return ""
+        nombres = ", ".join(_nombre_corto(p.nombre) for p in viejos[:6]) + (f" y {len(viejos) - 6} más" if len(viejos) > 6 else "")
+        return f"🆕 Armador {self.ver['ultima']} disponible · falta en {len(viejos)} PC: {nombres} (detalle: /version)"
+
+    def _ocultar_terminado(self, pc, ahora):
+        """Un PC ✅ terminado se quita solo de la lista cuando pasan OCULTAR_TERMINADOS_MIN minutos desde que terminó.
+        Queda oculto (no borrado): reaparece solo cuando arranca una corrida nueva, igual que con /borrar.
+        No toca a los 🏁 «completó sin confirmar», ⚠️ sin reportar, ⏸️ detenidos ni 💤 en reposo."""
+        limite = int(self.cfg.get("ocultar_terminados_min", OCULTAR_TERMINADOS_MIN) or 0) * 60
+        if limite <= 0 or pc.oculto or pc.snap is None or self._estado_pc(pc) != "terminado":
+            if pc.snap is None or pc.oculto or self._estado_pc(pc) != "terminado":
+                pc.fin_visto = None
+            return
+        fin = pc.snap.get("fin_ts")
+        if fin and fin <= ahora + 300:                       # la hora de fin que manda el PC (si no está en el futuro)
+            ref = fin
+        else:
+            if pc.fin_visto is None:
+                pc.fin_visto = ahora
+            ref = pc.fin_visto
+        if ahora - ref >= limite:
+            pc.oculto, pc.oculto_firma = True, pc.snap.get("inicio_ts")
+            self._sucio = True
 
     def _vencer_ordenes(self, pcs, ahora):
         """Órdenes que el PC nunca recogió o nunca contestó (apagado, sin internet): avisa y las descarta."""
@@ -789,34 +1302,77 @@ class Central:
     def _corriendo(pc) -> bool:
         return bool(pc.snap["running"]) if pc.snap is not None else pc.corria
 
+    def _completo(self, snap) -> bool:
+        """¿La corrida de este PC ya hizo todos sus casos? (también las reanudadas: se mira la lista de casos)"""
+        if not snap or not snap["total"]:
+            return False
+        if snap["ok"] + snap["err"] >= snap["total"]:
+            return True
+        if snap["lista"]:
+            hechos = set(snap["completadas"]) | {e["caso"] for e in snap["errores"]}
+            return all(c in hechos for c in snap["lista"])
+        return False
+
+    def _estado_pc(self, pc) -> str:
+        """marcha | terminado | sin_confirmar | sin_reportar | detenido | reposo."""
+        s = pc.snap
+        if s is None:
+            return "sin_reportar"
+        completo = self._completo(s)
+        sin = (self.ahora() - pc.last_seen) if pc.last_seen is not None else 10 ** 9
+        if pc.offline:
+            if s["running"]:
+                if completo:                                       # reportó todo pero nunca llegó el aviso final
+                    return "sin_confirmar" if sin > SIN_CONFIRMAR_SEG else "marcha"
+                return "sin_reportar"
+            if s["total"] and (s["finished"] or completo):
+                return "terminado"
+            return "sin_reportar"
+        if s["running"]:
+            return "marcha"
+        if not s["total"]:
+            return "reposo"
+        return "terminado" if (s["finished"] or completo) else "detenido"
+
     def _vigilar_conexion(self, pc, ahora, off_min, recordar):
-        """PC que deja de reportar (y recordatorio mientras siga así con una corrida sin terminar)."""
+        """PC que deja de reportar. Con una corrida sin terminar: aviso, recordatorios y, al llegar al tope, un ÚLTIMO AVISO.
+        Un PC que ya hizo todos sus casos no genera alertas (aparece como «completó sin confirmar»)."""
         if pc.last_seen is None or not off_min:
             return
         sin = ahora - pc.last_seen
+        completo_sin_fin = self._corriendo(pc) and pc.snap is not None and self._completo(pc.snap)
+        tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
         if not pc.offline:
             # tras un reinicio de la central se da el mismo margen a los PC antes de darlos por caídos
             if ahora - max(pc.last_seen, self._t_inicio) <= off_min * 60:
                 return
             pc.offline, pc.t_aviso_off = True, ahora
-            if pc.avisar_offline:
+            if pc.avisar_offline and not completo_sin_fin:
                 estado = ""
                 if self._corriendo(pc):
+                    pc.n_avisos_off, pc.agotado = 1, False
                     estado = "\n⚠️ Tenía una corrida en marcha"
                     if pc.snap:
                         n = self.f._num(pc.snap)
                         estado += f": caso {pc.snap.get('caso_actual') or '?'}, {n['procesados']} de {n['total']}"
                     estado += "."
                 self.notificar(f"🔌 «{pc.nombre}» dejó de reportar hace {_fmt_dur(sin)}. ¿Se apagó, perdió internet o cerraron el programa?{estado}")
-        elif pc.avisar_offline and recordar and self._corriendo(pc) and ahora - pc.t_aviso_off >= recordar * 60:
+        elif (pc.avisar_offline and recordar and self._corriendo(pc) and not completo_sin_fin and not pc.agotado
+              and ahora - pc.t_aviso_off >= recordar * 60):
             pc.t_aviso_off = ahora
-            self.notificar(f"🔌 «{pc.nombre}» sigue sin reportar (hace {_fmt_dur(sin)}) y dejó una corrida sin terminar. Revisa ese PC.")
+            pc.n_avisos_off += 1
+            if pc.n_avisos_off >= tope:                            # último aviso: después, silencio (sigue visible en /estado)
+                pc.agotado = True
+                self.notificar(f"🚨 ÚLTIMO AVISO: {_nombre_corto(pc.nombre)} lleva {_fmt_hm(sin)} sin reportar y dejó una corrida sin terminar. "
+                               "Por favor revisar este proceso.")
+            else:
+                self.notificar(f"🔌 «{pc.nombre}» sigue sin reportar (hace {_fmt_dur(sin)}) y dejó una corrida sin terminar. Revisa ese PC.")
 
     def _linea_base(self, snap, n, ahora):
         return {"running": snap["running"], "n_err": len(snap["errores"]), "n_adv": len(snap["advertencias"]), "ult_n": n["procesados"],
                 "nlog": snap["log_total"], "proc": n["procesados"], "total": n["total"], "inicio": snap["inicio_ts"],
-                "t_act": ahora, "t_aviso": ahora, "stall": False,
-                "caso": (snap.get("caso_actual"), n["procesados"]), "t_caso": ahora, "t_aviso_caso": None,
+                "t_act": ahora, "t_aviso": ahora, "stall": False, "n_stall": 0,
+                "caso": (snap.get("caso_actual"), n["procesados"]), "t_caso": ahora, "t_aviso_caso": None, "n_caso": 0,
                 "stop": bool(snap.get("stopping"))}
 
     def _tick_pc(self, pc):
@@ -845,18 +1401,18 @@ class Central:
         retomo = False
         if nlog != av["nlog"] or n["procesados"] != av["proc"]:
             retomo = av["stall"]
-            av["stall"], av["t_act"] = False, ahora
+            av["stall"], av["t_act"], av["n_stall"] = False, ahora, 0
         caso = (snap.get("caso_actual"), n["procesados"])
         if caso != av["caso"]:
             retomo = retomo or av["t_aviso_caso"] is not None
-            av.update(caso=caso, t_caso=ahora, t_aviso_caso=None)
+            av.update(caso=caso, t_caso=ahora, t_aviso_caso=None, n_caso=0)
         av.update(nlog=nlog, proc=n["procesados"], total=n["total"], running=running)
         pc.corria = running
 
         if inicio or relampago:                                # ▶️ inicio
             retomo = False
-            av.update(n_err=0, n_adv=0, ult_n=0, stall=False, stop=False, t_act=ahora, t_caso=ahora, t_aviso_caso=None,
-                      inicio=snap["inicio_ts"])
+            av.update(n_err=0, n_adv=0, ult_n=0, stall=False, n_stall=0, n_caso=0, stop=False, t_act=ahora, t_caso=ahora,
+                      t_aviso_caso=None, inicio=snap["inicio_ts"])
             texto = f"▶️ corrida iniciada: {snap['total']} casos."
             if inicio and era:
                 texto = f"🔁 la corrida anterior se cortó y arrancó otra: {snap['total']} casos."
@@ -910,23 +1466,39 @@ class Central:
         logs = snap["logs"]
         ultimo = _limpiar_rutas(logs[-1]["msg"])[:120] if logs else "—"
 
+        tope_av = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))   # el mismo tope que /avisos N
         mudo = int(self.cfg.get("alerta_sin_avance_minutos") or 0)
         if mudo and ahora - av["t_act"] >= mudo * 60 and (not av["stall"] or ahora - av["t_aviso"] >= mudo * 60):
+            if av.get("n_stall", 0) >= tope_av:                # ya se mandó el ÚLTIMO AVISO: silencio hasta que el PC avance
+                return
             sigue = "sigue " if av["stall"] else ""
             av["stall"], av["t_aviso"] = True, ahora
-            self.notificar(p + f"🚨 {sigue}sin avance hace {_fmt_dur(ahora - av['t_act'])} (caso {caso}, {etapa_desde_logs(logs)}).\n"
-                           f"Último mensaje: «{ultimo}». Puede haberse trabado o perdido el foco: revisa ese PC.")
+            av["n_stall"] = av.get("n_stall", 0) + 1
+            if av["n_stall"] >= tope_av:
+                self.notificar(p + f"🚨 ÚLTIMO AVISO: lleva {_fmt_dur(ahora - av['t_act'])} sin avance (caso {caso}). "
+                               "Por favor revisar este proceso. No mando más avisos de este PC mientras siga igual.")
+            else:
+                self.notificar(p + f"🚨 {sigue}sin avance hace {_fmt_dur(ahora - av['t_act'])} (caso {caso}, {etapa_desde_logs(logs)}).\n"
+                               f"Último mensaje: «{ultimo}». Puede haberse trabado o perdido el foco: revisa ese PC.")
             return
 
         tope = int(self.cfg.get("alerta_caso_minutos") or 0)
         if (tope and not av["stall"] and ahora - av["t_caso"] >= tope * 60
                 and (av["t_aviso_caso"] is None or ahora - av["t_aviso_caso"] >= tope * 60)):
+            if av.get("n_caso", 0) >= tope_av:                 # ya se mandó el ÚLTIMO AVISO de este caso: silencio hasta que cambie
+                return
             av["t_aviso_caso"] = ahora
-            self.notificar(p + f"🐢 lleva {_fmt_dur(ahora - av['t_caso'])} en el mismo caso ({caso}): hay actividad pero no avanza.\n"
-                           f"Último mensaje: «{ultimo}». Revisa ese PC.")
+            av["n_caso"] = av.get("n_caso", 0) + 1
+            if av["n_caso"] >= tope_av:
+                self.notificar(p + f"🚨 ÚLTIMO AVISO: lleva {_fmt_dur(ahora - av['t_caso'])} en el mismo caso ({caso}) sin avanzar. "
+                               "Por favor revisar este proceso. No mando más avisos de este PC mientras siga igual.")
+            else:
+                self.notificar(p + f"🐢 lleva {_fmt_dur(ahora - av['t_caso'])} en el mismo caso ({caso}): hay actividad pero no avanza.\n"
+                               f"Último mensaje: «{ultimo}». Revisa ese PC.")
 
     def _avisar_fin(self, pc, snap, n, detenida, antes=None):
         p = f"🖥️ {pc.nombre}: "
+        nombre = _nombre_corto(pc.nombre)
         if not snap["total"]:                                  # el programa volvió «en blanco»: se cerró, falló o se reinició
             iba = f" Iba en {antes[0]} de {antes[1]} casos." if antes else ""
             self.notificar(p + ("🛑 corrida detenida." if detenida else
@@ -934,17 +1506,25 @@ class Central:
             return
         hechos = set(snap["completadas"]) | {e["caso"] for e in snap["errores"]}
         incompleta = n["procesados"] < n["total"] and (not snap["lista"] or any(c not in hechos for c in snap["lista"]))
-        if detenida:
-            titulo = "🛑 corrida detenida."
-        elif incompleta:
-            titulo = f"⛔ corrida INTERRUMPIDA antes de terminar (quedó en el caso {snap.get('caso_actual') or '?'}). Revisa ese PC."
-        else:
-            titulo = "🏁 corrida finalizada."
-        partes = [p + titulo, self.f._linea_estado(snap, n)]
-        if n["transcurrido"] is not None:
-            partes.append(f"Duración: {_fmt_dur(n['transcurrido'])}.")
-        if snap["errores"]:
-            partes.append("Errores: " + ", ".join(e["caso"] for e in snap["errores"][:10]) + (" …" if len(snap["errores"]) > 10 else ""))
+        dur = f"Duración: {_fmt_hm(n['transcurrido'])}" if n["transcurrido"] is not None else None
+        if detenida or incompleta:
+            titulo = "🛑 corrida detenida." if detenida else f"⛔ corrida INTERRUMPIDA antes de terminar (quedó en el caso {snap.get('caso_actual') or '?'}). Revisa ese PC."
+            partes = [p + titulo, self.f._linea_estado(snap, n)]
+            if dur:
+                partes.append(dur + ".")
+            if snap["errores"]:
+                partes.append("Errores: " + ", ".join(e["caso"] for e in snap["errores"][:10]) + (" …" if len(snap["errores"]) > 10 else ""))
+        elif n["err"] == 0:                                    # 🎉 terminó sin errores
+            partes = ["🎉✅✅✅ ¡PROCESO TERMINADO CON ÉXITO! ✅✅✅", nombre, f"{n['total']}/{n['total']} · ✅{n['ok']}  ❌{n['err']}"]
+            if dur:
+                partes.append(dur)
+        else:                                                  # 🏁 terminó, pero con errores: mensaje distinto
+            partes = [f"🏁 {nombre} terminó con {n['err']} error{'es' if n['err'] != 1 else ''}, revisar",
+                      f"{n['total']}/{n['total']} · ✅{n['ok']}  ❌{n['err']}"]
+            if dur:
+                partes.append(dur)
+            if snap["errores"]:
+                partes.append("Errores: " + ", ".join(e["caso"] for e in snap["errores"][:10]) + (" …" if len(snap["errores"]) > 10 else ""))
         self.notificar("\n".join(partes))
         if self.cfg.get("enviar_excel_al_final", True) and (snap["exitosos"] or snap["errores"]):
             self._encolar(pc.nombre, "excel", None)            # el PC lo recibe en su reporte y se manda a todos los chats

@@ -117,7 +117,8 @@ class API:
         for i, p in enumerate(partes):
             datos = {"chat_id": chat_id, "text": p.rstrip() or "…", "disable_web_page_preview": True}
             if botones and i == len(partes) - 1:
-                datos["reply_markup"] = {"inline_keyboard": [list(botones)]}
+                filas = [list(f) for f in botones] if isinstance(botones[0], (list, tuple)) else [list(botones)]   # una fila o varias
+                datos["reply_markup"] = {"inline_keyboard": filas}
             self.llamar("sendMessage", datos, timeout=20)
 
     def responder_boton(self, callback_id, texto: str = ""):

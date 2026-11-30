@@ -74,6 +74,9 @@ VARIABLES OPCIONALES
   ALERTA_CASO_MIN       10     minutos en el mismo caso antes de alertar (se repite)
   RECORDATORIO_MIN      15     recordatorio si un PC caído dejó una corrida sin terminar
   MAX_AVISOS            15     avisos por PC con problema (sin reportar, sin avance, mismo caso) antes del ÚLTIMO AVISO (también: /avisos N)
+  SILENCIO_DESDE        22     hora (Colombia) en que empieza el silencio de noche: solo llegan avisos graves (también: /silencio 22 6)
+  SILENCIO_HASTA        6      hora en que termina; ahí llega un resumen con lo guardado (iguales = sin silencio)
+  ZONA_HORARIA          America/Bogota   zona de las horas que muestra el bot
   REVISAR_VERSION_HORAS 6      cada cuántas horas mira si hay versión nueva del Armador en GitHub y avisa (0 = no avisar)
   REPO_ARMADOR          Cartera-SNet/ArmadorEsculapioTelegram   repositorio donde se publican las versiones del Armador
   OCULTAR_TERMINADOS_MIN 120   minutos después de terminar para quitar solo un PC ✅ de /estado (0 = no se quita solo)

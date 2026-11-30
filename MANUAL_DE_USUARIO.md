@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 1.9)
+# Manual de usuario — Central de Armador de Casos (versión 2.0)
 
 ## Qué es
 
@@ -6,20 +6,23 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (1.9) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.0) en Railway
 
 1. Descomprime el zip y reemplaza los archivos de tu carpeta del proyecto (la carpeta que ya tiene `.git`).
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 1.9: comando /vinculados"
+   git commit -m "Central 2.0: botones, silencio nocturno, PC libre y /excel todos"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "1.9"` y `"guarda_en_disco": true` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.0"` y `"guarda_en_disco": true` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en_disco": false`, **mira «Volume» más abajo antes de seguir**: sin él, cada push borra el estado.
-5b. En Telegram escribe `/ayuda`: debe aparecer la línea de `/version`. Escribe `/version` y debe decirte la última versión publicada del Armador y cuáles PC faltan por actualizar.
+5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
+   al publicar porque están en `requirements.txt`. No tienes que hacer nada.
+5b. En Telegram escribe `/ayuda`: deben aparecer `/excel todos` y `/silencio`. Escribe `/silencio` para ver el horario de noche. Escribe `/estado` y deben salir los botones debajo.
+5c. En Telegram escribe `/version`: debe decirte la última versión publicada del Armador y cuáles PC faltan por actualizar. Escribe `/version` y debe decirte la última versión publicada del Armador y cuáles PC faltan por actualizar.
 6. (Opcional) Variable `MAX_AVISOS` en Railway si quieres otro valor que 15, y `OCULTAR_TERMINADOS_MIN` si quieres otro tiempo que 120 (2 horas).
 
 No necesitas `npm`, `wrangler` ni crear nada nuevo: es el mismo servicio de Railway.
@@ -38,6 +41,24 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 2.0
+
+- **Botones en `/estado`:** debajo del estado sale una fila por PC con 🔎 *Detalle*, 📎 *Excel* (si ya tiene resultados) y 🛑 *Detener*
+  (solo si está en marcha). Detener **siempre pide confirmación** («✅ Sí, detener» / «❌ Cancelar», vence en 60 s). Al final hay un botón
+  «📎 Excel de TODOS en uno». No tienes que escribir nada.
+- **Horario de silencio (por defecto 10 p. m. a 6 a. m., hora de Colombia):** de noche solo llegan los avisos **graves**
+  (PC caído con una corrida en marcha, «sin avance» y los «ÚLTIMO AVISO»). Todo lo demás (avances, PC terminados, PC nuevo, versión nueva…)
+  se junta y a las 6 a. m. llega **un solo mensaje** «🌅 Resumen del horario de silencio» con la hora de cada aviso, más los Excel que
+  se hayan generado de noche. Cambiar: `/silencio 23 5` · ver: `/silencio` · apagar: `/silencio off` · volver al normal: `/silencio on`.
+  Si el bot se reinicia sin Volume, lo que estaba guardado esperando se pierde (con Volume se conserva).
+- **«🆓 PC libre»:** cuando un PC termina, el aviso trae al final «SNET018 quedó libre. A los otros les faltan N casos: SNET019 (7), SNET020 (2)»
+  para que sepas a quién quitarle trabajo. Si algún otro PC está sin reportar, lo marca con ⚠️.
+- **`/excel todos`:** un solo Excel con los resultados de todos los PC, con una columna «PC». Hojas: *Resumen por PC*, *Descargados*,
+  *No descargados* y *Faltantes*. Se arma con lo último que cada PC le reportó a la central (no le pregunta a los PC), así que si alguno
+  sigue corriendo el resultado es parcial (el mensaje lo avisa). Para el Excel completo y con todos los detalles de un PC usa `/excel NOMBRE`.
+  Los textos largos pueden venir recortados por la central.
+- **El Armador no cambia:** sigue la 2.5.
 
 ## Novedades de la versión 1.9
 
@@ -133,6 +154,8 @@ Antes (versión anterior):
 | `/borrar` | Quita de la lista **todos** los PC terminados (✅) y los que completaron sin confirmar (🏁). Responde cuántos borró y cuáles. **Nunca** borra un PC en marcha. |
 | `/borrar NOMBRE` | Quita solo ese PC. Si está **sin reportar (⚠️)**, antes te pide confirmación con los botones «Sí, borrar» / «Cancelar» (también sirve responder SÍ o NO). |
 | `/avisos N` | Cuántos avisos manda la central por PC con problema (sin reportar, sin avance o mismo caso) antes del último (por defecto 15, mínimo 2). Ej.: `/avisos 20`. |
+| `/excel todos` | Un solo Excel con los resultados de todos los PC (columna «PC»). También sale con el botón de `/estado`. |
+| `/silencio` | Muestra el horario de silencio de noche. `/silencio 22 6` lo cambia, `/silencio off` lo apaga, `/silencio on` lo deja como venía. |
 | `/vinculados` | Qué chats están vinculados y si se conservan al actualizar; da la línea para dejarlos fijos. |
 | `/version` | Qué versión del Armador tiene cada PC y si hay una nueva publicada. El bot avisa solo cuando sale una (1 aviso + hasta 3 recordatorios diarios). |
 | `/avisos on` · `/avisos off` | Activa o silencia todos los avisos automáticos. |
@@ -209,7 +232,12 @@ siguiente reporte, la central se queda con el último dato «corriendo, 380/380�
 | ✅ Volvió a reportar | El PC reapareció (dice el avance) y el contador de avisos se reinicia |
 | 📊 Avance | Cada 25 casos |
 | 💓 Resumen | Cuando pasan 30 minutos sin ningún otro aviso y hay PC corriendo |
+| 🆓 PC libre | Al final del aviso de terminado: qué PC quedaron con casos pendientes y cuántos |
+| 🌅 Resumen del horario de silencio | A las 6 a. m. (o cuando termine tu horario): todo lo que se guardó de noche, en un solo mensaje |
 | 🆕 Versión nueva del Armador | Sale una release más nueva que la de algún PC (1 aviso; luego 1 recordatorio por día, máximo 3) |
+
+**Avisos graves (llegan aunque sea de noche):** 🔌 dejó de reportar / sigue sin reportar, 🚨 sin avance, 🚨 último aviso, y ⛔ corrida interrumpida.
+**Se guardan para la mañana:** todo lo demás (🎉 terminados, 📊 avance, 🐢 mismo caso, 💓 resumen, 🆕 PC nuevo, 🆕 versión nueva, 📎 Excel automático).
 
 ## Si quieres cambiar algo (opcional)
 
@@ -224,6 +252,8 @@ siguiente reporte, la central se queda con el último dato «corriendo, 380/380�
 | Cambiar cuántos avisos se mandan por PC con problema (sin reportar, sin avance, mismo caso) | `/avisos 20` (o variable `MAX_AVISOS` en Railway para dejarlo fijo) |
 | Cambiar cada cuánto se revisa si hay versión nueva del Armador (o apagarlo) | Variable `REVISAR_VERSION_HORAS` en Railway (6 por defecto; `0` = no avisar de versiones) |
 | Cambiar cuánto tardan en quitarse solos los ✅ terminados | Variable `OCULTAR_TERMINADOS_MIN` en Railway, en minutos (120 = 2 h; `0` = no se quitan solos) |
+| Cambiar el horario de silencio de noche | `/silencio 23 5` en Telegram (o variables `SILENCIO_DESDE` / `SILENCIO_HASTA` en Railway; si son iguales, no hay silencio) |
+| Cambiar la zona horaria de las horas | Variable `ZONA_HORARIA` en Railway (por defecto `America/Bogota`) |
 | Consultar el estado | «cómo van todos», `/estado`, `/excel`, `/ayuda` |
 
 ## Dónde se guardan los ajustes

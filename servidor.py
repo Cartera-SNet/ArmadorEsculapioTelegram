@@ -14,6 +14,8 @@ Variables de entorno (Railway → Variables):
   ALERTA_CASO_MIN=10 (mismo caso sin cambiar) · RECORDATORIO_MIN=15 (PC caído con corrida sin terminar)
   MAX_AVISOS=15         avisos por PC con problema (sin reportar, sin avance, mismo caso) antes del ÚLTIMO AVISO (también: /avisos N)
   REPO_ARMADOR=Cartera-SNet/ArmadorEsculapioTelegram  repositorio de GitHub donde se publican las versiones del Armador (el bot avisa si sale una nueva)
+  SILENCIO_DESDE=22 · SILENCIO_HASTA=6  horario de silencio (hora de Colombia): solo llegan avisos graves; lo demás se junta (igual desde=hasta = sin silencio). También: /silencio 22 6
+  ZONA_HORARIA=America/Bogota  zona de las horas que muestra el bot
   REVISAR_VERSION_HORAS=6     cada cuántas horas consulta si hay una versión nueva del Armador (0 = no avisar de versiones)
   OCULTAR_TERMINADOS_MIN=120  minutos después de terminar para quitar solo un PC ✅ terminado de /estado (0 = no se quita solo)
 """
@@ -27,7 +29,7 @@ from flask import Flask, jsonify, request
 
 from central import Central, nombre_pc_valido, sanear_snap
 
-VERSION = "1.9"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.0"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -69,6 +71,9 @@ def cfg_desde_entorno() -> dict:
         "ocultar_terminados_min": max(0, _entero("OCULTAR_TERMINADOS_MIN", 120)),
         "offline_minutos": _entero("ALERTA_OFFLINE_MIN", 3),
         "repo_armador": os.environ.get("REPO_ARMADOR", "").strip() or "Cartera-SNet/ArmadorEsculapioTelegram",
+        "zona_horaria": os.environ.get("ZONA_HORARIA", "").strip() or "America/Bogota",
+        "silencio_desde": _entero("SILENCIO_DESDE", 22),
+        "silencio_hasta": _entero("SILENCIO_HASTA", 6),
         "revisar_version_horas": max(0, _entero("REVISAR_VERSION_HORAS", 6)),
         "enviar_excel_al_final": os.environ.get("EXCEL_AL_FINAL", "1") != "0",
         "telegram_api": os.environ.get("TELEGRAM_API", "https://api.telegram.org"),

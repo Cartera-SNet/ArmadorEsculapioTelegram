@@ -82,6 +82,8 @@ VARIABLES OPCIONALES
   OCULTAR_TERMINADOS_MIN 120   minutos después de terminar para quitar solo un PC ✅ de /estado (0 = no se quita solo)
   ALERTA_OFFLINE_MIN    3      minutos sin reportar antes de decir "dejó de reportar"
   EXCEL_AL_FINAL        1      (0 = no mandar el Excel al terminar cada PC)
+  DATABASE_URL          dirección de conexión de Neon (postgresql://…). Con ella el bot guarda TODO en la base y un push no borra nada.
+                        Va solo en Railway → Variables; nunca en el código ni en el zip.
   DATA_DIR              carpeta del Volume (si no es /data)
 Muchos ajustes también se cambian hablándole al bot: "avísame cada 10 casos",
 "silencia los avisos", "activa los avisos".

@@ -205,19 +205,49 @@ class Central:
         self._t_msg = ahora()
         self._t_inicio, self._arranque_avisado = ahora(), False
         self._sucio, self._t_guardado = False, 0.0
+        self.almacen, self._bd_ok, self._t_reintento_bd = None, True, 0.0
+        if self.cfg.get("database_url"):
+            from almacen import AlmacenPg
+            self.almacen = AlmacenPg(self.cfg["database_url"], self.log)
         self._cargar()
 
-    # ── persistencia (si hay Volume en Railway; si no, solo vive en memoria) ──
+    # ── persistencia (base de datos Neon si hay DATABASE_URL; si no, Volume; si no, solo en memoria) ──
     def _ruta_datos(self):
         d = self.cfg.get("data_dir")
         return Path(d) / "central.json" if d else None
 
-    def _cargar(self):
+    def _persistente(self) -> bool:
+        """¿Lo que se guarda sobrevive a un push? (base de datos Neon o Volume)"""
+        return bool(self.almacen or self.cfg.get("data_dir"))
+
+    def _donde_guarda(self) -> str:
+        return "neon" if self.almacen else ("disco" if self.cfg.get("data_dir") else "no")
+
+    def _leer_texto(self):
+        """Texto guardado. Con base de datos: de ahí (y si está vacía, de un central.json viejo del Volume, si lo hay).
+        Si la base no responde, NO se guarda nada hasta poder leerla: así nunca se pisa lo guardado con un estado vacío."""
+        if self.almacen:
+            ok, texto = self.almacen.leer()
+            self._bd_ok = ok
+            if not ok:
+                self.log(f"No pude leer la base de datos al arrancar: {self.almacen.ultimo_error}. Seguiré intentando; mientras tanto no guardo nada.", "warn")
+                return None
+            if texto is not None:
+                return texto
         ruta = self._ruta_datos()
-        if not ruta or not ruta.exists():
+        if ruta and ruta.exists():
+            try:
+                return ruta.read_text(encoding="utf-8")
+            except Exception:
+                return None
+        return None
+
+    def _cargar(self, fusionar=False):
+        texto = self._leer_texto()
+        if not texto:
             return
         try:
-            d = json.loads(ruta.read_text(encoding="utf-8"))
+            d = json.loads(texto)
         except Exception:
             return
         self.chats_dato = set(int(c) for c in d.get("chats", []) if str(c).lstrip("-").isdigit())
@@ -231,7 +261,7 @@ class Central:
         self.ver.update(avisada=_txt(va.get("avisada"), 20), n_rec=_ent(va.get("n_rec")), t_aviso=_flt(va.get("t_aviso")) or 0.0)
         ahora = self.ahora()
         for nombre, v in (d.get("pcs") or {}).items():
-            if not isinstance(v, dict):
+            if not isinstance(v, dict) or (fusionar and nombre in self.pcs):
                 continue
             pc = Pc(nombre)
             pc.last_seen, pc.version = _flt(v.get("last_seen")), _txt(v.get("version"), 20)
@@ -276,18 +306,27 @@ class Central:
         return base
 
     def estado_disco(self) -> dict:
-        """Para /salud: ¿lo que se guarda sobrevive a un push? (solo si hay Volume en Railway)"""
-        return {"guarda_en_disco": bool(self.cfg.get("data_dir")), "pcs_recuperados": self.n_recuperados,
-                "guardado_hace_seg": (int(self.ahora() - self._t_guardado) if self._t_guardado else None)}
+        """Para /salud: ¿lo que se guarda sobrevive a un push? (base de datos Neon o Volume)"""
+        return {"guarda_en_disco": self._persistente(), "guarda_en": self._donde_guarda(), "pcs_recuperados": self.n_recuperados,
+                "guardado_hace_seg": (int(self.ahora() - self._t_guardado) if self._t_guardado else None),
+                **({"base_de_datos": "ok" if self._bd_ok and not self.almacen.ultimo_error else ("error: " + (self.almacen.ultimo_error or "sin leer"))} if self.almacen else {})}
 
     def _guardar(self, forzar=False):
         ruta = self._ruta_datos()
-        if not ruta or not (self._sucio or forzar):
+        if not (ruta or self.almacen) or not (self._sucio or forzar):
             return
-        if not forzar and self.ahora() - self._t_guardado < 10:
+        if not forzar and self.ahora() - self._t_guardado < (15 if self.almacen else 10):
             return
+        if self.almacen and not self._bd_ok:                       # la base no respondió al arrancar: intenta leerla otra vez antes de escribir
+            if self.ahora() - self._t_reintento_bd < 60 and not forzar:
+                return
+            self._t_reintento_bd = self.ahora()
+            self._cargar(fusionar=True)
+            if not self._bd_ok:
+                return
         try:
-            ruta.parent.mkdir(parents=True, exist_ok=True)
+            if ruta and not self.almacen:
+                ruta.parent.mkdir(parents=True, exist_ok=True)
             with self.lock:
                 d = {"chats": sorted(self.chats_dato),
                      "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off", "silencio_desde", "silencio_hasta")}},
@@ -297,10 +336,17 @@ class Central:
                                  "snap": p.snap, "av": p.av, "oculto": p.oculto, "oculto_firma": p.oculto_firma, "fin_visto": p.fin_visto,
                                  "inicio_visto": p.inicio_visto, "offline": p.offline, "n_avisos_off": p.n_avisos_off, "agotado": p.agotado}
                              for n, p in self.pcs.items()}}
-                texto = json.dumps(d, ensure_ascii=False, separators=(",", ":"))   # se escribe dentro del lock: el estado no cambia a medias
-            tmp = Path(str(ruta) + ".tmp")
-            tmp.write_text(texto, encoding="utf-8")
-            os.replace(tmp, ruta)
+                texto = json.dumps(d, ensure_ascii=False, separators=(",", ":"))   # se arma dentro del lock: el estado no cambia a medias
+                versiones = [(n, p.version, p.last_seen) for n, p in self.pcs.items() if p.version]
+            if self.almacen:
+                if forzar:
+                    self.almacen.escribir_ya(texto, versiones)
+                else:
+                    self.almacen.encolar(texto, versiones)
+            else:
+                tmp = Path(str(ruta) + ".tmp")
+                tmp.write_text(texto, encoding="utf-8")
+                os.replace(tmp, ruta)
             self._sucio, self._t_guardado = False, self.ahora()
         except Exception as e:
             self.log(f"No se pudo guardar el estado: {e}", "warn")
@@ -476,7 +522,13 @@ class Central:
         if self._arranque_avisado:
             return
         self._arranque_avisado = True
-        if not self.cfg.get("data_dir"):
+        if self.almacen and not self._bd_ok:
+            disco = "\n⚠️ No pude leer mi base de datos (Neon). No voy a guardar nada hasta lograrlo, para no borrar lo que ya había. Revisa la variable DATABASE_URL en Railway."
+        elif self.almacen and self.n_recuperados:
+            disco = f"\n💾 Recuperé de la base de datos (Neon) el estado de {self.n_recuperados} PC (lo terminado y lo que borraste sigue igual)."
+        elif self.almacen:
+            disco = "\n💾 Guardo todo en la base de datos (Neon): un push o un reinicio ya no borra nada."
+        elif not self.cfg.get("data_dir"):
             disco = "\n⚠️ No tengo disco permanente (Volume en Railway): al reiniciarme pierdo la lista de PC, lo que borraste y los chats vinculados con /vincular. Los PC reaparecen solos al reportar. Escribe /vinculados para dejar los chats fijos."
         elif self.n_recuperados:
             disco = f"\n💾 Recuperé el estado de {self.n_recuperados} PC (lo terminado y lo que borraste sigue igual)."
@@ -692,7 +744,8 @@ class Central:
                     self._sucio = True
                 self._guardar(forzar=True)
                 self._enviar(chat, "✅ Chat vinculado. Ya recibes los avisos de todos los PC y puedes preguntarme lo que quieras.\n"
-                                   f"(Tu chat id es {chat}. Si en Railway no tienes un Volume, agrégalo a la variable CHATS_AUTORIZADOS para que no se pierda al reiniciar.)\n\n" + self._r_ayuda())
+                                   + (f"(Quedó guardado: no se pierde al actualizar el bot.)\n\n" if self._persistente() else
+                                    f"(Tu chat id es {chat}. Como no tengo base de datos ni Volume, agrégalo a la variable CHATS_AUTORIZADOS para que no se pierda al reiniciar.)\n\n") + self._r_ayuda())
                 self.log("Chat vinculado.", "info")
                 return
             self._intentos[chat] = hist + [ahora]
@@ -799,7 +852,7 @@ class Central:
                 if v < 2:
                     return "El mínimo es 2 avisos (el primero y el último). Usa /avisos 2 o más."
                 self.cfg["max_avisos_off"] = min(v, 99); self._sucio = True
-                nota = "" if self.cfg.get("data_dir") else " (Sin Volume en Railway, si me reinicio vuelvo al valor de la variable MAX_AVISOS.)"
+                nota = "" if self._persistente() else " (Sin Volume en Railway, si me reinicio vuelvo al valor de la variable MAX_AVISOS.)"
                 return (f"👌 Listo: de cada PC sin reportar con una corrida sin terminar mandaré hasta {min(v, 99)} avisos y luego un ÚLTIMO AVISO. Vale para «sin reportar», «sin avance» y «mismo caso»." + nota)
             if a in ("on", "si", "sí", "activar"):
                 self.avisos_activos = True; self._sucio = True
@@ -1149,14 +1202,15 @@ class Central:
 
     def _r_vinculados(self):
         """Qué chats están vinculados y cuáles sobreviven a un push/reinicio. Da la línea lista para pegar en Railway."""
-        con_disco = bool(self.cfg.get("data_dir"))
+        con_disco = self._persistente()
+        donde = "la base de datos (Neon)" if self.almacen else "el disco (Volume)"
         l = [f"🔗 Chats vinculados ({len(self.chats())}):"]
         temporales = []
         for c in self.chats():
             if c in self.chats_env:
                 l.append(f"• {c} — 🔒 fijo (variable CHATS_AUTORIZADOS): nunca se pierde")
             elif con_disco:
-                l.append(f"• {c} — 💾 guardado en el disco (Volume): se conserva en cada push")
+                l.append(f"• {c} — 💾 guardado en {donde}: se conserva en cada push")
             else:
                 temporales.append(c)
                 l.append(f"• {c} — ⚠️ temporal: se pierde en el próximo push o reinicio")

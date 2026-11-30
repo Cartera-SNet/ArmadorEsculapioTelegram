@@ -29,7 +29,7 @@ from flask import Flask, jsonify, request
 
 from central import Central, nombre_pc_valido, sanear_snap
 
-VERSION = "2.0"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.1"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -79,6 +79,7 @@ def cfg_desde_entorno() -> dict:
         "telegram_api": os.environ.get("TELEGRAM_API", "https://api.telegram.org"),
         "anthropic_api": os.environ.get("ANTHROPIC_API", "https://api.anthropic.com"),
         "data_dir": data_dir,
+        "database_url": os.environ.get("DATABASE_URL", "").strip(),     # base Neon/Postgres: la clave va SOLO en Railway, nunca en el código
     }
 
 def _log(msg, lvl="info"):
@@ -94,7 +95,9 @@ def _avisos_de_arranque():
         _log("FALTA CLAVE_PCS: ningún PC podrá reportar.", "warn")
     if not c["codigo_vinculacion"] and not central.chats():
         _log("FALTA CODIGO_VINCULACION (y no hay CHATS_AUTORIZADOS): nadie podrá vincular un chat.", "warn")
-    if not c["data_dir"]:
+    if c["database_url"]:
+        _log("Guardo el estado en la base de datos (DATABASE_URL).", "info")
+    elif not c["data_dir"]:
         _log("Sin Volume (DATA_DIR): los chats vinculados con /vincular se pierden al reiniciar; usa CHATS_AUTORIZADOS o monta un Volume.", "info")
 _avisos_de_arranque()
 

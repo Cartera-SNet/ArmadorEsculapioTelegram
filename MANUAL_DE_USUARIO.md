@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.0)
+# Manual de usuario — Central de Armador de Casos (versión 2.1)
 
 ## Qué es
 
@@ -6,19 +6,22 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.0) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.1) en Railway
 
+0. **ANTES del push (una sola vez): conecta la base de datos Neon.** En Railway → tu servicio del bot → **Variables** → **New Variable**:
+   nombre `DATABASE_URL`, valor = la dirección de conexión de Neon (la que empieza con `postgresql://…`; en Neon: *Connect* → copiar). Guarda.
+   **Esa clave va SOLO en Railway.** No la pegues en el código, ni en el zip, ni en GitHub.
 1. Descomprime el zip y reemplaza los archivos de tu carpeta del proyecto (la carpeta que ya tiene `.git`).
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.0: botones, silencio nocturno, PC libre y /excel todos"
+   git commit -m "Central 2.1: guarda todo en la base de datos Neon"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.0"` y `"guarda_en_disco": true` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.1"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
-5. Si dice `"guarda_en_disco": false`, **mira «Volume» más abajo antes de seguir**: sin él, cada push borra el estado.
+5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
    al publicar porque están en `requirements.txt`. No tienes que hacer nada.
 5b. En Telegram escribe `/ayuda`: deben aparecer `/excel todos` y `/silencio`. Escribe `/silencio` para ver el horario de noche. Escribe `/estado` y deben salir los botones debajo.
@@ -30,7 +33,21 @@ No necesitas `npm`, `wrangler` ni crear nada nuevo: es el mismo servicio de Rail
 Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 2.2**
 (ver más abajo «Por qué a veces no llega el aviso final»).
 
-## ⚠️ IMPORTANTE: Volume en Railway (para que un push no borre nada)
+## ⚠️ IMPORTANTE: base de datos Neon (para que un push no borre nada)
+
+Desde la 2.1 el bot guarda todo en tu base de datos **Neon** (variable `DATABASE_URL`, ver el paso 0 arriba): la lista de PC con su último
+estado, los chats vinculados, lo que borraste, los ajustes (`/avisos`, `/silencio`) y los avisos guardados de la noche. Un `git push` o
+un reinicio ya no borra nada, y **no hay que volver a hacer `/vincular`** (tampoco hace falta `CHATS_AUTORIZADOS`).
+
+- Al arrancar, el bot lo dice en Telegram: «💾 Recuperé de la base de datos (Neon) el estado de N PC…».
+- Si Neon no responde al arrancar, el bot **no guarda nada** hasta poder leerla (así no pisa lo guardado con una lista vacía) y te avisa.
+- **Historial de versiones:** la tabla `versiones_pc` anota qué versión del Armador ha tenido cada PC (PC, versión, primera vez y última vez
+  que se vio). En Neon → *SQL Editor*: `SELECT * FROM versiones_pc ORDER BY pc, primera_vez;`
+- Si ya tenías un Volume, el bot toma de ahí lo que tenga la primera vez y desde entonces usa Neon.
+- Cada PC **no** lleva la clave de la base: todos le reportan al bot y el bot es el único que escribe en Neon (más seguro: una clave dentro
+  de un .exe se puede sacar). Las versiones de cada PC llegan en el reporte, por eso quedan todas registradas.
+
+### Alternativa: Volume en Railway (ya no hace falta si usas Neon)
 
 El bot guarda su estado en el disco, pero **Railway borra el disco normal en cada publicación**. Para que se conserve hay que
 tener un **Volume** (disco permanente) montado en `/data`:
@@ -41,6 +58,15 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 2.1
+
+- **Todo se guarda en la base de datos Neon** (variable `DATABASE_URL` en Railway). Un push ya no borra PC, vinculaciones ni ajustes.
+- **Historial de versiones por PC** en la tabla `versiones_pc`.
+- Donde este manual dice «con Volume», desde la 2.1 también vale «con Neon».
+- `/salud` ahora dice `"guarda_en": "neon"` y `"base_de_datos": "ok"`.
+- Si Neon falla, el bot no pisa lo guardado y te avisa.
+- Sin `DATABASE_URL` funciona como antes (Volume o solo memoria).
 
 ## Novedades de la versión 2.0
 

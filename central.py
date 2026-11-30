@@ -166,6 +166,7 @@ class Central:
         self._stop = threading.Event()
         self._salida = queue.Queue()
         self._pend_detener = {}
+        self.n_recuperados = 0
         self.ver = {"ultima": "", "etiqueta": "", "notas": "", "t_consulta": 0.0, "error": "",      # versión nueva del Armador
                     "avisada": "", "n_rec": 0, "t_aviso": 0.0}
         self.traer_release = self._traer_release_http         # (las pruebas lo reemplazan por uno falso)
@@ -200,11 +201,56 @@ class Central:
         self.avisos_activos = bool(aj.get("avisos_activos", True))
         va = d.get("version_armador") or {}
         self.ver.update(avisada=_txt(va.get("avisada"), 20), n_rec=_ent(va.get("n_rec")), t_aviso=_flt(va.get("t_aviso")) or 0.0)
+        ahora = self.ahora()
         for nombre, v in (d.get("pcs") or {}).items():
+            if not isinstance(v, dict):
+                continue
             pc = Pc(nombre)
             pc.last_seen, pc.version = _flt(v.get("last_seen")), _txt(v.get("version"), 20)
-            pc.corria = pc.avisar_offline = bool(v.get("corriendo"))
+            pc.corria = bool(v.get("corriendo"))
+            pc.avisar_offline = bool(v.get("avisar_offline", pc.corria))
+            # desde la 1.7 también se guarda la foto completa del PC y todo lo que se había hecho con él
+            # (ocultos con /borrar o por las 2 h, contadores de avisos): un push a Railway ya no los pierde
+            if isinstance(v.get("snap"), dict):
+                try:
+                    pc.snap = sanear_snap(v["snap"])
+                except ValueError:
+                    pc.snap = None
+            pc.oculto, pc.oculto_firma = bool(v.get("oculto")), _flt(v.get("oculto_firma"))
+            pc.fin_visto, pc.inicio_visto = _flt(v.get("fin_visto")), _flt(v.get("inicio_visto"))
+            pc.offline = bool(v.get("offline")) and pc.snap is not None
+            pc.n_avisos_off, pc.agotado = max(0, _ent(v.get("n_avisos_off"))), bool(v.get("agotado"))
+            pc.t_aviso_off = ahora                                 # el tiempo que la central estuvo apagada no cuenta para los recordatorios
+            if pc.snap is not None and isinstance(v.get("av"), dict):
+                pc.av = self._av_desde_disco(pc.snap, v["av"], ahora)
             self.pcs[nombre] = pc
+        self.n_recuperados = len(self.pcs)
+
+    def _av_desde_disco(self, snap, guardado, ahora):
+        """Línea base de avisos recuperada del disco. Los relojes (sin avance, mismo caso) arrancan de cero: lo que duró el
+        reinicio no cuenta como atasco."""
+        base = self._linea_base(snap, self.f._num(snap), ahora)
+        for k, v0 in base.items():
+            if k not in guardado or k in ("t_act", "t_aviso", "t_caso"):
+                continue
+            v = guardado[k]
+            if k == "caso":
+                v = tuple(v) if isinstance(v, (list, tuple)) and len(v) == 2 else v0
+            elif k == "t_aviso_caso":
+                v = ahora if v is not None else None
+            elif isinstance(v0, bool):
+                v = bool(v)
+            elif isinstance(v0, int) and not isinstance(v0, bool):
+                v = _ent(v, v0)
+            elif k == "inicio":
+                v = _flt(v)
+            base[k] = v
+        return base
+
+    def estado_disco(self) -> dict:
+        """Para /salud: ¿lo que se guarda sobrevive a un push? (solo si hay Volume en Railway)"""
+        return {"guarda_en_disco": bool(self.cfg.get("data_dir")), "pcs_recuperados": self.n_recuperados,
+                "guardado_hace_seg": (int(self.ahora() - self._t_guardado) if self._t_guardado else None)}
 
     def _guardar(self, forzar=False):
         ruta = self._ruta_datos()
@@ -218,9 +264,13 @@ class Central:
                 d = {"chats": sorted(self.chats_dato),
                      "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off")}},
                      "version_armador": {k: self.ver[k] for k in ("avisada", "n_rec", "t_aviso")},
-                     "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p)} for n, p in self.pcs.items()}}
+                     "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p), "avisar_offline": p.avisar_offline,
+                                 "snap": p.snap, "av": p.av, "oculto": p.oculto, "oculto_firma": p.oculto_firma, "fin_visto": p.fin_visto,
+                                 "inicio_visto": p.inicio_visto, "offline": p.offline, "n_avisos_off": p.n_avisos_off, "agotado": p.agotado}
+                             for n, p in self.pcs.items()}}
+                texto = json.dumps(d, ensure_ascii=False, separators=(",", ":"))   # se escribe dentro del lock: el estado no cambia a medias
             tmp = Path(str(ruta) + ".tmp")
-            tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.write_text(texto, encoding="utf-8")
             os.replace(tmp, ruta)
             self._sucio, self._t_guardado = False, self.ahora()
         except Exception as e:
@@ -342,7 +392,13 @@ class Central:
         if self._arranque_avisado:
             return
         self._arranque_avisado = True
-        self.notificar("🟢 La central de avisos arrancó (o se reinició). Vigilo los PC y te aviso sola; no necesitas escribir comandos.")
+        if not self.cfg.get("data_dir"):
+            disco = "\n⚠️ No tengo disco permanente (Volume en Railway): al reiniciarme pierdo la lista de PC y lo que borraste. Los PC reaparecen solos al reportar."
+        elif self.n_recuperados:
+            disco = f"\n💾 Recuperé el estado de {self.n_recuperados} PC (lo terminado y lo que borraste sigue igual)."
+        else:
+            disco = "\n💾 Guardo el estado en disco: un reinicio ya no borra nada."
+        self.notificar("🟢 La central de avisos arrancó (o se reinició). Vigilo los PC y te aviso sola; no necesitas escribir comandos." + disco)
 
     def _bucle_avisos(self, stop):
         while not stop.wait(5):
@@ -378,8 +434,10 @@ class Central:
                 if pc.av:
                     pc.av.update(t_act=ahora, t_caso=ahora)
                 nn = self.f._num(snap)
+                avisado_caida = pc.n_avisos_off > 0
                 pc.n_avisos_off, pc.agotado = 0, False             # el contador de «sin reportar» empieza de cero
-                self.notificar(f"✅ {_nombre_corto(nombre)} volvió a reportar" + (f" (avance {nn['procesados']}/{nn['total']})." if snap["total"] else "."))
+                if avisado_caida:                                  # si no se avisó que se había callado, tampoco se avisa que volvió
+                    self.notificar(f"✅ {_nombre_corto(nombre)} volvió a reportar" + (f" (avance {nn['procesados']}/{nn['total']})." if snap["total"] else "."))
             self._tick_pc(pc)           # se evalúa CADA foto: un inicio o un fin no se escapa entre dos revisiones
             cmds, pc.cmds = pc.cmds, []
             for c in cmds:
@@ -576,6 +634,7 @@ class Central:
             for p in self._pcs_mencionados(n_arg):
                 with self.lock:
                     self.pcs.pop(p.nombre, None); self._sucio = True
+                self._guardar(forzar=True)
                 return f"🗑️ Olvidé el PC «{p.nombre}» (volverá a aparecer si reporta de nuevo)."
             return "Dime cuál: /olvidar Valle 1"
         if cmd == "caso":
@@ -698,7 +757,10 @@ class Central:
         tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
         L = [f"▸ {_nombre_corto(pc.nombre)}"]
         if est == "reposo":
-            L.append("  💤 sin corrida" + (f" · reportó hace {_fmt_hm(sin)}" if sin is not None else ""))
+            if pc.offline:
+                L.append("  💤 sin corrida · 🔌 apagado o cerrado" + (f" (último reporte hace {_fmt_hm(sin)})" if sin is not None else ""))
+            else:
+                L.append("  💤 sin corrida" + (f" · reportó hace {_fmt_hm(sin)}" if sin is not None else ""))
             return L
         L.append(f"  {_barra(pct)} {pct:>3} %  ·  {hechos}/{s['total']}")
         conteo = f"✅{n['ok']}  ❌{n['err']}"
@@ -844,6 +906,8 @@ class Central:
                 continue
             self._quitar(pc)
             borrados.append(_nombre_corto(nombre))
+        if borrados:
+            self._guardar(forzar=True)                             # un push justo después no debe «des-borrar»
         partes = [f"🗑️ Borré {len(borrados)} PC: " + ", ".join(borrados) + "." if borrados else "No borré ningún PC."]
         if en_marcha:
             partes.append("No borré (están en marcha): " + ", ".join(en_marcha) + ".")
@@ -931,7 +995,7 @@ class Central:
         if pc.offline:
             if self._estado_pc(pc) == "sin_confirmar":
                 return f"• {pc.nombre} — 🏁 completó {n['total']}/{n['total']}, sin confirmación final ({self._estado_conexion(pc)})"
-            return f"• {pc.nombre} — 🔌 {self._estado_conexion(pc)} · último dato: {n['procesados']}/{n['total']}"
+            return f"• {pc.nombre} — {self._estado_conexion(pc)} · último dato: {n['procesados']}/{n['total']}"
         if s["running"]:
             extra = f" · quedan ~{n['restantes']} ≈ {_fmt_dur(n['eta'])}" if n["eta"] else ""
             return f"• {pc.nombre} — 🔄 caso {s.get('caso_actual') or '?'} ({s.get('indice_actual') or '?'}/{n['total']}) · ✅{n['ok']} ❌{n['err']}{extra}"
@@ -1302,6 +1366,15 @@ class Central:
     def _corriendo(pc) -> bool:
         return bool(pc.snap["running"]) if pc.snap is not None else pc.corria
 
+    def _tiene_pendientes(self, pc) -> bool:
+        """¿Este PC tiene una corrida en marcha o casos pendientes (corrida detenida a medias)? Si no, un PC que se calla no merece aviso."""
+        s = pc.snap
+        if s is None:
+            return bool(pc.corria)
+        if s["running"]:
+            return True
+        return bool(s["total"]) and not (s["finished"] or self._completo(s))
+
     def _completo(self, snap) -> bool:
         """¿La corrida de este PC ya hizo todos sus casos? (también las reanudadas: se mira la lista de casos)"""
         if not snap or not snap["total"]:
@@ -1327,7 +1400,7 @@ class Central:
                 return "sin_reportar"
             if s["total"] and (s["finished"] or completo):
                 return "terminado"
-            return "sin_reportar"
+            return "sin_reportar" if s["total"] else "reposo"      # sin corrida, apagado = descansando: no hay nada que revisar
         if s["running"]:
             return "marcha"
         if not s["total"]:
@@ -1347,10 +1420,10 @@ class Central:
             if ahora - max(pc.last_seen, self._t_inicio) <= off_min * 60:
                 return
             pc.offline, pc.t_aviso_off = True, ahora
-            if pc.avisar_offline and not completo_sin_fin:
+            if pc.avisar_offline and not completo_sin_fin and self._tiene_pendientes(pc):
                 estado = ""
+                pc.n_avisos_off, pc.agotado = 1, False             # se avisó: cuando vuelva, también se avisa
                 if self._corriendo(pc):
-                    pc.n_avisos_off, pc.agotado = 1, False
                     estado = "\n⚠️ Tenía una corrida en marcha"
                     if pc.snap:
                         n = self.f._num(pc.snap)

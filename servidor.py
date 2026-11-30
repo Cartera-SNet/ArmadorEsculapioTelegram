@@ -27,7 +27,7 @@ from flask import Flask, jsonify, request
 
 from central import Central, nombre_pc_valido, sanear_snap
 
-VERSION = "1.6"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "1.8"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -96,6 +96,9 @@ _avisos_de_arranque()
 if os.environ.get("NO_AUTOSTART") != "1" and central.api:
     central.iniciar()
 
+import atexit
+atexit.register(lambda: central._guardar(forzar=True))     # al apagarse (push, reinicio) se guarda lo último
+
 # ── límite de intentos con clave mala, por IP ─────────────────
 _fallos, _fallos_lock = {}, threading.Lock()
 
@@ -144,7 +147,7 @@ def _autenticar():
 @app.route("/salud")
 def salud():
     return jsonify({"ok": True, "servicio": "Central de Armador de Casos", "version": VERSION, "pcs": len(central.pcs),
-                    "telegram": central.estado["conectado"], "bot": central.estado["bot"]})
+                    "telegram": central.estado["conectado"], "bot": central.estado["bot"], **central.estado_disco()})
 
 @app.route("/api/reportar", methods=["POST"])
 def reportar():

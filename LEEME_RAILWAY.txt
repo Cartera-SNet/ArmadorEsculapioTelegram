@@ -52,8 +52,13 @@ Railway puede reiniciar el servicio (o redesplegarlo) y la memoria se borra.
 Tienes dos formas de que los chats vinculados sobrevivan (basta una):
   a) Variable CHATS_AUTORIZADOS = ids de chat separados por coma. Al vincular,
      el bot te dice tu "chat id"; pégalo ahí.
-  b) Un Volume montado en  /data  (Settings -> Volumes). La central lo detecta
-     sola y guarda ahí los chats, los PC conocidos y tus ajustes.
+  b) Un Volume montado en  /data  (Settings -> Volumes -> Add Volume, Mount path /data).
+     La central lo detecta sola y guarda ahí los chats, el ESTADO COMPLETO de cada PC
+     (avance, resultados, los que borraste con /borrar, el contador de 2 h de los
+     terminados y los contadores de avisos) y tus ajustes. SIN Volume, cada push a
+     Railway borra el estado de los PC y lo que habías borrado (los PC reaparecen
+     solos al reportar). Es lo recomendado: se hace una sola vez.
+     Comprueba en /salud:  "guarda_en_disco": true.
 Si no haces ninguna, solo tendrás que repetir /vincular después de un reinicio.
 
 VARIABLES OPCIONALES

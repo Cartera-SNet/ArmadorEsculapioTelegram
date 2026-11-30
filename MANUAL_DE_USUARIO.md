@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 1.6)
+# Manual de usuario — Central de Armador de Casos (versión 1.8)
 
 ## Qué es
 
@@ -6,25 +6,61 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (1.6) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (1.8) en Railway
 
 1. Descomprime el zip y reemplaza los archivos de tu carpeta del proyecto (la carpeta que ya tiene `.git`).
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 1.6: avisa cuando sale una versión nueva del Armador"
+   git commit -m "Central 1.8: no avisa de PC en reposo que se apagan"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "1.6"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "1.8"` y `"guarda_en_disco": true` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
-5. En Telegram escribe `/ayuda`: debe aparecer la línea de `/version`. Escribe `/version` y debe decirte la última versión publicada del Armador y cuáles PC faltan por actualizar.
+5. Si dice `"guarda_en_disco": false`, **mira «Volume» más abajo antes de seguir**: sin él, cada push borra el estado.
+5b. En Telegram escribe `/ayuda`: debe aparecer la línea de `/version`. Escribe `/version` y debe decirte la última versión publicada del Armador y cuáles PC faltan por actualizar.
 6. (Opcional) Variable `MAX_AVISOS` en Railway si quieres otro valor que 15, y `OCULTAR_TERMINADOS_MIN` si quieres otro tiempo que 120 (2 horas).
 
 No necesitas `npm`, `wrangler` ni crear nada nuevo: es el mismo servicio de Railway.
 
 Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 2.2**
 (ver más abajo «Por qué a veces no llega el aviso final»).
+
+## ⚠️ IMPORTANTE: Volume en Railway (para que un push no borre nada)
+
+El bot guarda su estado en el disco, pero **Railway borra el disco normal en cada publicación**. Para que se conserve hay que
+tener un **Volume** (disco permanente) montado en `/data`:
+
+1. En Railway abre el servicio del bot → pestaña **Settings** (o clic derecho en el servicio) → **Volumes** → **Add Volume**.
+2. Ruta de montaje (**Mount path**): `/data`. Guarda; Railway vuelve a publicar.
+3. Haz un `/estado`, espera unos segundos y abre `https://TU-CENTRAL/salud`: debe decir `"guarda_en_disco": true` y, un poco
+   después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
+4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
+   «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 1.8
+
+- **El bot ya no avisa de un PC que se apaga o cierra el Armador si no tenía nada pendiente ni corriendo.** Un PC en reposo
+  (sin corrida) o con todo terminado puede apagarse o cerrarse sin generar «🔌 dejó de reportar» ni «volvió a reportar».
+- **Sí sigue avisando** cuando el PC que se calla tenía una corrida en marcha o casos pendientes (corrida detenida a medias):
+  «dejó de reportar», recordatorios y el último aviso, como antes.
+- Un PC en reposo que está apagado se ve en `/estado` dentro de **💤 EN REPOSO** («apagado o cerrado, último reporte hace…»),
+  ya no en ⚠️ SIN REPORTAR. Ese grupo queda solo para PC con trabajo sin terminar.
+- Aviso: el Armador reporta **siempre que el programa esté abierto**, aunque no haya casos corriendo (cada ~15 s en reposo).
+  Por eso un PC en reposo aparece en `/pcs` con «reporta hace N s».
+
+## Novedades de la versión 1.7
+
+- **Un push (o un reinicio) ya no borra nada.** El bot guarda en disco la foto completa de cada PC (avance, ✅/❌, resultados),
+  los PC que quitaste con `/borrar`, el contador de las 2 horas de los ✅ terminados y los contadores de avisos
+  («sin reportar», «sin avance», «último aviso»). Al volver a arrancar recupera todo y sigue desde ahí.
+- **Un proceso solo desaparece de la lista de tres maneras:** con `/borrar`, con la orden `/olvidar NOMBRE`, o solo, 2 horas
+  después de terminar. Un push nunca lo borra ni lo hace reaparecer.
+- Al reiniciarse **no repite avisos viejos** ni da por atascado a un PC por el tiempo que estuvo apagada la central.
+  Si un PC terminó mientras la central estaba apagada, el aviso de «terminó» llega igual cuando vuelve.
+- `/salud` ahora dice `guarda_en_disco`, `pcs_recuperados` y `guardado_hace_seg`, para comprobar que el disco funciona.
+- Todo esto **necesita el Volume** (ver arriba). Sin Volume la central funciona como antes: pierde el estado en cada push.
 
 ## Novedades de la versión 1.6
 
@@ -38,7 +74,7 @@ Para que los PC manden el aviso final al terminar, actualiza también el **Armad
   (no se puede con una corrida en marcha).
 - Solo cuenta si la release trae el `.exe` del Armador. Los PC que llevan más de 7 días sin reportar no cuentan como pendientes.
 - Tras reiniciarse, el bot espera 3 minutos antes de la primera consulta (para que los PC alcancen a reportar su versión).
-  **Sin Volume en Railway**, si el bot se reinicia olvida que ya avisó y puede repetir el aviso una vez.
+  Con el Volume (ver arriba) recuerda que ya avisó aunque se reinicie; sin él, puede repetir el aviso una vez.
 - Variables opcionales en Railway: `REVISAR_VERSION_HORAS` (por defecto 6; `0` = no revisar ni avisar) y `REPO_ARMADOR`
   (por defecto `Cartera-SNet/ArmadorEsculapioTelegram`).
 - Cada PC ya reporta su versión desde el Armador 2.4 en adelante: no hace falta actualizar nada más para que esto funcione.
@@ -156,7 +192,7 @@ siguiente reporte, la central se queda con el último dato «corriendo, 380/380�
 | 🚨 Sin avance | 5 minutos sin actividad en el registro; se repite cada 5 |
 | 🐢 Mismo caso | 10 minutos en un caso aunque haya actividad; se repite cada 10 |
 | ✅ Retomó actividad | Salió del atasco |
-| 🔌 Dejó de reportar | 3 minutos sin noticias de un PC |
+| 🔌 Dejó de reportar | 3 minutos sin noticias de un PC **que tenía una corrida en marcha o casos pendientes** (un PC en reposo o ya terminado no avisa) |
 | 🔌 Sigue sin reportar | Cada 15 minutos, si dejó una corrida sin terminar (hasta el aviso 14) |
 | 🚨 Último aviso | El aviso 15 de un PC sin reportar; después no se manda más |
 | ✅ Volvió a reportar | El PC reapareció (dice el avance) y el contador de avisos se reinicia |
@@ -182,7 +218,7 @@ siguiente reporte, la central se queda con el último dato «corriendo, 380/380�
 ## Dónde se guardan los ajustes
 
 Los ajustes iniciales están en las variables de Railway. Con un Volume (`/data`), la central guarda
-en `central.json` los chats, los PC conocidos y lo que cambies hablándole; **lo guardado tiene
+en `central.json` los chats, el estado completo de cada PC (también lo que ocultaste) y lo que cambies hablándole; **lo guardado tiene
 prioridad sobre las variables**. Si ya tenías un Volume, «sin avance» seguirá en el valor anterior
 (15 minutos) hasta que escribas «alerta sin avance 5 min».
 

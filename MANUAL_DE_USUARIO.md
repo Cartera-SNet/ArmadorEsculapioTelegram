@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 1.8)
+# Manual de usuario — Central de Armador de Casos (versión 1.9)
 
 ## Qué es
 
@@ -6,17 +6,17 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (1.8) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (1.9) en Railway
 
 1. Descomprime el zip y reemplaza los archivos de tu carpeta del proyecto (la carpeta que ya tiene `.git`).
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 1.8: no avisa de PC en reposo que se apagan"
+   git commit -m "Central 1.9: comando /vinculados"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "1.8"` y `"guarda_en_disco": true` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "1.9"` y `"guarda_en_disco": true` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en_disco": false`, **mira «Volume» más abajo antes de seguir**: sin él, cada push borra el estado.
 5b. En Telegram escribe `/ayuda`: debe aparecer la línea de `/version`. Escribe `/version` y debe decirte la última versión publicada del Armador y cuáles PC faltan por actualizar.
@@ -38,6 +38,16 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 1.9
+
+- **Comando `/vinculados`:** muestra qué chats reciben los avisos y cuáles **se conservan** al actualizar:
+  🔒 fijo (variable `CHATS_AUTORIZADOS`), 💾 guardado en el Volume, o ⚠️ temporal (se pierde en el próximo push).
+  Si hay chats temporales, te da la línea exacta para pegar en Railway → Variables → `CHATS_AUTORIZADOS` y dejarlos fijos.
+- **Cómo no perder la vinculación en cada actualización** (basta UNA de las dos, se hace una sola vez):
+  1. **Volume en `/data`** (recomendado; también conserva el estado de los PC). Con él, `/vincular` se guarda en disco.
+  2. **Variable `CHATS_AUTORIZADOS`** con los ids de chat separados por coma (`/vinculados` te los da ya armados).
+  Sin ninguna de las dos, Railway borra la vinculación en cada push y hay que repetir `/vincular CÓDIGO`.
 
 ## Novedades de la versión 1.8
 
@@ -123,6 +133,7 @@ Antes (versión anterior):
 | `/borrar` | Quita de la lista **todos** los PC terminados (✅) y los que completaron sin confirmar (🏁). Responde cuántos borró y cuáles. **Nunca** borra un PC en marcha. |
 | `/borrar NOMBRE` | Quita solo ese PC. Si está **sin reportar (⚠️)**, antes te pide confirmación con los botones «Sí, borrar» / «Cancelar» (también sirve responder SÍ o NO). |
 | `/avisos N` | Cuántos avisos manda la central por PC con problema (sin reportar, sin avance o mismo caso) antes del último (por defecto 15, mínimo 2). Ej.: `/avisos 20`. |
+| `/vinculados` | Qué chats están vinculados y si se conservan al actualizar; da la línea para dejarlos fijos. |
 | `/version` | Qué versión del Armador tiene cada PC y si hay una nueva publicada. El bot avisa solo cuando sale una (1 aviso + hasta 3 recordatorios diarios). |
 | `/avisos on` · `/avisos off` | Activa o silencia todos los avisos automáticos. |
 | `/ayuda` | La lista de comandos. |

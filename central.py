@@ -393,7 +393,7 @@ class Central:
             return
         self._arranque_avisado = True
         if not self.cfg.get("data_dir"):
-            disco = "\n⚠️ No tengo disco permanente (Volume en Railway): al reiniciarme pierdo la lista de PC y lo que borraste. Los PC reaparecen solos al reportar."
+            disco = "\n⚠️ No tengo disco permanente (Volume en Railway): al reiniciarme pierdo la lista de PC, lo que borraste y los chats vinculados con /vincular. Los PC reaparecen solos al reportar. Escribe /vinculados para dejar los chats fijos."
         elif self.n_recuperados:
             disco = f"\n💾 Recuperé el estado de {self.n_recuperados} PC (lo terminado y lo que borraste sigue igual)."
         else:
@@ -625,6 +625,8 @@ class Central:
             return self._r_ayuda()
         if cmd == "vincular":
             return "Este chat ya está vinculado ✅"
+        if cmd in ("vinculados", "chats"):
+            return self._r_vinculados()
         if cmd == "desvincular":
             with self.lock:
                 self.chats_dato.discard(chat); self._sucio = True
@@ -954,6 +956,28 @@ class Central:
             return "👍 Listo, no borré nada."
         return self._ejecutar_borrado(pend["nombres"])
 
+    def _r_vinculados(self):
+        """Qué chats están vinculados y cuáles sobreviven a un push/reinicio. Da la línea lista para pegar en Railway."""
+        con_disco = bool(self.cfg.get("data_dir"))
+        l = [f"🔗 Chats vinculados ({len(self.chats())}):"]
+        temporales = []
+        for c in self.chats():
+            if c in self.chats_env:
+                l.append(f"• {c} — 🔒 fijo (variable CHATS_AUTORIZADOS): nunca se pierde")
+            elif con_disco:
+                l.append(f"• {c} — 💾 guardado en el disco (Volume): se conserva en cada push")
+            else:
+                temporales.append(c)
+                l.append(f"• {c} — ⚠️ temporal: se pierde en el próximo push o reinicio")
+        if temporales:
+            todos = ",".join(str(c) for c in self.chats())
+            l.append("\nPara dejarlos FIJOS (sin Volume): en Railway → tu servicio → Variables → CHATS_AUTORIZADOS, y pega exactamente:\n"
+                     f"{todos}\n"
+                     "Guarda y Railway se vuelve a publicar solo. También sirve crear un Volume en /data (lo guarda todo, no solo los chats).")
+        elif not con_disco:
+            l.append("\n(Todos están fijos por la variable CHATS_AUTORIZADOS.)")
+        return "\n".join(l)
+
     def _r_ayuda(self):
         tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
         lim = int(self.cfg.get("ocultar_terminados_min", OCULTAR_TERMINADOS_MIN) or 0)
@@ -964,6 +988,7 @@ class Central:
                 "/borrar — quita de la lista los PC terminados y los que completaron sin confirmar\n"
                 + auto +
                 "/borrar NOMBRE — quita solo ese PC (un PC en marcha nunca se borra)\n"
+                "/vinculados — qué chats reciben los avisos y si se conservan al actualizar\n"
                 "/version — qué versión del Armador tiene cada PC y si hay una nueva (yo aviso solo cuando sale una)\n"
                 f"/avisos N — cuántos avisos se mandan por PC con problema antes del último (ahora: {tope})\n"
                 "/ayuda — este mensaje\n\n"

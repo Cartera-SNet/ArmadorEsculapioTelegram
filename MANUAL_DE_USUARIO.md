@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.3)
+# Manual de usuario — Central de Armador de Casos (versión 2.4)
 
 ## Qué es
 
@@ -6,17 +6,17 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.3, «modo ahorro») en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.4) en Railway
 
-**Qué cambia en 2.3:** Railway puede **dormir** la central cuando ningún PC está corriendo y despertarla sola cuando haga falta (más abajo, «Novedades de la versión 2.3»).
-Para que funcione hay que hacer **3 cosas**: publicar este zip, tener «Serverless» activado en Railway y actualizar el Armador a la **2.7** en los PC.
+**Qué cambia en 2.4:** además del «¿eres tú?» por ID de PC (ver «Novedades de la versión 2.4»), esta versión incluye el **modo ahorro de la 2.3**: Railway puede **dormir** la central cuando ningún PC está corriendo y despertarla sola cuando haga falta (más abajo, «Novedades de la versión 2.3»).
+Para que funcione hay que hacer **3 cosas**: publicar este zip, tener «Serverless» activado en Railway y actualizar el Armador a la **2.8** en los PC.
 
 A. **Publica el zip** (pasos 1 a 4 de abajo). El archivo nuevo `railway.json` ya trae `sleepApplication: true`, o sea que le dice a Railway que duerma el servicio.
 B. **Revisa el interruptor en Railway:** tu servicio del bot → **Settings** → **Serverless** → debe estar **activado**. (Es el interruptor que dijiste que ya activaste.)
    Railway solo aplica ese cambio cuando el servicio se vuelve a publicar: el `git push` del paso 2 ya lo hace.
-C. **Actualiza el Armador a la 2.7 en cada PC** (se actualiza solo cuando publicas el release; ver LEEME del Armador). **Sin la 2.7, los PC en reposo
+C. **Actualiza el Armador a la 2.8 en cada PC** (se actualiza solo cuando publicas el release; ver LEEME del Armador). **Sin la 2.7 o más, los PC en reposo
    siguen reportando cada 15 segundos y la central nunca duerme.** Con una central 2.3 y PC viejos, todo funciona igual que antes, solo que sin dormir.
-D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.3"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
+D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.4"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
    «🟢 La central arrancó» en Telegram: te dice por qué (por ejemplo, que no encontró la dirección pública). Para apagar todo el modo ahorro: variable `AHORRO=0` en Railway.
 E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormida, la primera respuesta puede tardar unos segundos (se está despertando); Telegram reintenta solo.
 
@@ -27,11 +27,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.3: modo ahorro (Railway Serverless)"
+   git commit -m "Central 2.4: eres tu por ID de PC + modo ahorro"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.3"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.4"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -42,7 +42,7 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 
 No necesitas `npm`, `wrangler` ni crear nada nuevo: es el mismo servicio de Railway.
 
-Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 2.7**
+Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 2.8**
 (ver más abajo «Por qué a veces no llega el aviso final»).
 
 ## ⚠️ IMPORTANTE: base de datos Neon (para que un push no borre nada)
@@ -70,6 +70,21 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 2.4 — el ID del PC y la pregunta «¿eres tú?»
+
+El **ID** de un PC es lo que va **antes del nombre**: en «SNET018 - PC VICTOR» el ID es `SNET018` (da igual si escriben `snet018`, `SNET 018` o `SNET18`). Cada ID es un solo PC.
+
+- **Al guardar el nombre en el Armador (2.8)**, la central revisa si ese ID ya está registrado con otro nombre. Si es así, el Armador pregunta:
+  «Ese ID ya está registrado en la central como «SNET018 - PC VICTOR». ¿Eres tú?»
+  - **Sí, soy yo:** el Armador usa exactamente el nombre ya registrado (no se crean duplicados por un guion o un espacio).
+  - **No, es otro PC:** no se guarda el nombre y el Armador explica que ese ID ya está en uso. Si el PC de verdad cambió, borra el registro viejo con el script SQL de abajo (ver 2.2).
+- **Si un PC se conecta de todos modos con el mismo ID y otro nombre** (por ejemplo, con un Armador viejo), no se bloquea, pero la central te avisa por Telegram:
+  «⚠️ «SNET018 PC VICTOR» se conectó con el mismo ID (SNET018) que «SNET018 - PC VICTOR», que ya estaba registrado…». En ese caso no sale «🆕 PC nuevo».
+- **Si el ID es nuevo**, todo sigue igual: se registra y sale «🆕 Se conectó un PC nuevo».
+- La pregunta solo sale cuando alguien **cambia el nombre** del PC en el Armador; guardar solo la URL o la clave no pregunta nada.
+- Nombres que no empiezan con letras y número (por ejemplo «Auditoria»): el ID es el nombre completo.
+- Si la central es una versión vieja o no hay conexión, el Armador guarda el nombre como siempre (no se bloquea a nadie).
 
 ## Novedades de la versión 2.3 — modo ahorro (Railway Serverless)
 
@@ -381,6 +396,7 @@ vive solo en Railway. Solo reciben avisos los chats vinculados.
 - `central.py`: avisos (`_tick_pc`, `_vigilar_atasco`, `_vigilar_conexion`, `_avisar_fin`), los estados de un PC
   (`_estado_pc`, `_completo`), `/estado` (`_estado_todos`, `_estado_uno`), `/borrar` y los botones (`_cmd_borrar`,
   `_procesar_boton`) y respuestas.
+- ID de PC (2.4): `id_de_pc`, `id_texto`, `nombre_con_mismo_id` en `central.py`; ruta `/api/nombre` en `servidor.py`.
 - Modo ahorro (2.3): `_hay_trabajo`, `_intervalo_para`, `_umbral_silencio`, `_latido_red`, `_activar_webhook`, `recibir_update` en `central.py`; ruta `/telegram/<secreto>` en `servidor.py`.
 - `motor.py`: cliente de Telegram, intenciones y textos de ayuda.
 - Prueba local: define las variables y ejecuta `python servidor.py` (requiere `requirements.txt`).

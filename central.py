@@ -75,6 +75,19 @@ def nombre_pc_valido(n) -> str:
     n = re.sub(r"[^\w .\-]+", "", str(n or "")).strip()[:40]
     return n
 
+def id_de_pc(nombre) -> str:
+    """El ID de un PC es lo que va antes del nombre: «SNET018 - PC VICTOR» → «SNET18» (los ceros de la izquierda no cuentan).
+    Si el nombre no empieza con letras y número («Valle 1» sí, «Auditoria» no), el ID es el nombre completo."""
+    n = re.sub(r"\s+", " ", str(nombre or "").strip())
+    m = re.match(r"^([A-Za-z]{2,})[ _\-]?(\d+)\b", n)
+    return (m.group(1).upper() + str(int(m.group(2)))) if m else n.lower()
+
+def id_texto(nombre) -> str:
+    """El ID tal como está escrito en el nombre («SNET018» en «SNET018 - PC VICTOR»), para mostrarlo."""
+    n = re.sub(r"\s+", " ", str(nombre or "").strip())
+    m = re.match(r"^[A-Za-z]{2,}[ _\-]?\d+\b", n)
+    return m.group(0) if m else n
+
 def _clave_natural(t):
     return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", str(t))]
 
@@ -737,9 +750,15 @@ class Central:
             if pc is None:
                 pc = self.pcs[nombre] = Pc(nombre)
             if nombre not in self.registrados:                       # solo es «nuevo» la primera vez que se registra; no cuando vuelve tras un /olvidar
+                otro = self.nombre_con_mismo_id(nombre)
                 self.registrados[nombre] = ahora
                 self._reg_nuevos.add(nombre)
-                self.notificar(f"🆕 Se conectó un PC nuevo: {nombre}.") if self.chats() else None
+                if self.chats():
+                    if otro:
+                        self.notificar(f"⚠️ «{nombre}» se conectó con el mismo ID ({id_texto(nombre)}) que «{otro}», que ya estaba registrado. "
+                                       "Si es el mismo PC, corrige el nombre en el Armador (botón Telegram → «¿Eres tú?»).")
+                    else:
+                        self.notificar(f"🆕 Se conectó un PC nuevo: {nombre}.")
             volvio = pc.offline
             pc.snap, pc.last_seen, pc.version = snap, ahora, _txt(version, 20)
             if snap["running"]:
@@ -770,6 +789,21 @@ class Central:
             self.notificar(f"✅ Prueba desde «{nombre}»: la central recibe sus reportes ({len(self.chats())} chat(s) vinculado(s)).", forzar=True)
         return {"ok": True, "hora": ahora, "intervalo": self._intervalo_para(pc, snap),
                 "comandos": [{"id": c["id"], "tipo": c["tipo"], "args": c["args"]} for c in cmds]}
+
+    def nombre_con_mismo_id(self, nombre):
+        """Nombre ya registrado con el mismo ID que `nombre` pero escrito distinto (el último que reportó), o None.
+        Si `nombre` ya está registrado tal cual, no hay conflicto."""
+        with self.lock:
+            conocidos = dict(self.registrados)
+            for n, p in self.pcs.items():
+                conocidos[n] = max(conocidos.get(n, 0.0), p.last_seen or 0.0)
+        if nombre in conocidos and nombre in self.registrados:
+            return None
+        mi, mejor, t_mejor = id_de_pc(nombre), None, -1.0
+        for n, t in conocidos.items():
+            if n != nombre and id_de_pc(n) == mi and t >= t_mejor:
+                mejor, t_mejor = n, t
+        return mejor
 
     def recibir_resultado(self, nombre, cmd_id, ok, datos, archivo_b64=None, nombre_archivo="reporte.xlsx") -> dict:
         with self.lock:

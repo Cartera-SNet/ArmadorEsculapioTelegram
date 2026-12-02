@@ -31,9 +31,9 @@ import zlib
 
 from flask import Flask, jsonify, request
 
-from central import Central, nombre_pc_valido, sanear_snap
+from central import Central, id_texto, nombre_pc_valido, sanear_snap
 
-VERSION = "2.3"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.4"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -192,6 +192,15 @@ def reportar():
     except ValueError:
         return jsonify({"ok": False, "error": "snap inválido"}), 400
     return jsonify(central.recibir_reporte(nombre, snap, str(datos.get("version") or ""), bool(datos.get("probar"))))
+
+@app.route("/api/nombre", methods=["POST"])
+def nombre_pc():
+    """El Armador pregunta, al guardar el nombre de un PC: ¿ese ID ya está registrado con otro nombre? (el programa responde «¿eres tú?»)"""
+    ok, err = _autenticar()
+    if err:
+        return err
+    _datos, nombre = ok
+    return jsonify({"ok": True, "id": id_texto(nombre), "registrado": central.nombre_con_mismo_id(nombre)})
 
 @app.route("/api/resultado", methods=["POST"])
 def resultado():

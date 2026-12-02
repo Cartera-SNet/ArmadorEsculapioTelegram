@@ -171,6 +171,7 @@ class Pc:
         self.oculto_firma = None
         self.fin_visto = None           # cuándo vimos por primera vez que terminó (si el PC no manda su hora de fin)
         self.inicio_visto = None        # cuándo vimos arrancar la corrida (si el PC no manda su hora de inicio)
+        self.t_marcha = None            # última vez que se vio una corrida en marcha (no se guarda): decide cuánto tardar en pedir el siguiente reporte
         self.cmds = []                  # órdenes por entregar
         self.enviados = {}              # id → orden entregada, esperando resultado
 
@@ -186,7 +187,12 @@ class Central:
         self.chats_env = set(cfg.get("chats_env") or [])
         self.chats_dato = set()
         self.avisos_activos = True
-        self.estado = {"conectado": False, "bot": "", "ultimo_error": ""}
+        self.estado = {"conectado": False, "bot": "", "ultimo_error": "", "webhook": False}
+        # modo ahorro: la central deja dormir a Railway cuando nada corre (Telegram avisa por webhook, los PC en reposo reportan poco)
+        self.ahorro = bool(cfg.get("ahorro"))
+        self._t_red, self._upd_vistos, self._lock_upd = 0.0, [], threading.Lock()
+        self.despliegue_actual, self._despliegue_guardado = str(cfg.get("despliegue") or ""), ""
+        self._webhook_msg = ""
         self._stop = threading.Event()
         self._salida = queue.Queue()
         self._pend_detener = {}
@@ -254,6 +260,7 @@ class Central:
         except Exception:
             return
         self.chats_dato = set(int(c) for c in d.get("chats", []) if str(c).lstrip("-").isdigit())
+        self._despliegue_guardado = _txt(d.get("despliegue"), 80)
         aj = d.get("ajustes", {})
         for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off", "silencio_desde", "silencio_hasta"):
             if k in aj:
@@ -327,9 +334,97 @@ class Central:
             self._reg_nuevos -= set(regs)
             self._reg_sync = set(regs)
 
+    # ── modo ahorro ───────────────────────────────────────────
+    def _hay_trabajo(self) -> bool:
+        """¿Hay algo que vigilar? Una corrida en marcha, o un PC que se calló con una corrida sin terminar y aún se le avisa
+        (después del ÚLTIMO AVISO ya no hay nada que vigilar y la central puede dormir). También cuenta un resumen del horario de silencio por mandar."""
+        if self.retenidos or self.ret_docs:                       # avisos guardados por el horario de silencio: se queda despierta hasta mandar el resumen
+            return True
+        return any(self._corriendo(p) and not p.agotado and not p.oculto for p in list(self.pcs.values()))
+
+    def _intervalo_para(self, pc, snap) -> int:
+        """Cada cuántos segundos debe reportar este PC. Normal: 5 s con corrida y 15 s sin ella. En modo ahorro, un PC en reposo
+        reporta cada rato largo, salvo que haya trabajo en alguno o él haya trabajado hace poco (por si piden su Excel)."""
+        if snap["running"]:
+            return 5
+        if not self.ahorro:
+            return 15
+        reciente = max(0, int(self.cfg.get("reposo_tras_min") or 20)) * 60
+        if (pc.t_marcha is not None and self.ahora() - pc.t_marcha < reciente) or self._hay_trabajo():
+            return 15
+        return max(60, min(3600, int(self.cfg.get("reposo_s") or 1800)))
+
+    def _umbral_silencio(self, pc, off_min) -> float:
+        """Segundos sin reportar para darlo por caído. Un PC en reposo en modo ahorro reporta cada rato largo: no se le exige más."""
+        u = off_min * 60
+        if self.ahorro and not self._corriendo(pc):
+            u = max(u, 2 * max(60, min(3600, int(self.cfg.get("reposo_s") or 1800))) + 60)
+        return u
+
+    def _latido_red(self):
+        """Con trabajo pendiente y sin tráfico (p. ej. un PC caído), una llamada barata cada 2 min impide que Railway duerma a la central
+        justo cuando tiene que mandar recordatorios."""
+        if not (self.ahorro and self.api) or self.ahora() - self._t_red < 120 or not self._hay_trabajo():
+            return
+        self._t_red = self.ahora()
+        def ping():
+            try:
+                self.api.get_me()
+            except Exception:
+                pass
+        threading.Thread(target=ping, daemon=True).start()
+
+    def secreto_webhook(self) -> str:
+        tok = (self.cfg.get("token") or "")
+        return hashlib.sha256(("armador-webhook:" + tok).encode()).hexdigest()[:40]
+
+    def _activar_webhook(self) -> bool:
+        """Modo ahorro: Telegram llama a la central cuando hay un mensaje (no hace falta preguntarle sin parar). False = seguir preguntando."""
+        if not self.ahorro:
+            return False
+        url = str(self.cfg.get("url_publica") or "").strip().rstrip("/")
+        if not url:
+            self._webhook_msg = "no encontré la dirección pública (falta URL_PUBLICA o dominio de Railway)"
+            self.log("Modo ahorro: " + self._webhook_msg, "warn")
+            return False
+        if not url.startswith("http"):
+            url = "https://" + url
+        sec = self.secreto_webhook()
+        try:
+            self.api.llamar("setWebhook", {"url": f"{url}/telegram/{sec}", "secret_token": sec, "max_connections": 4,
+                                           "allowed_updates": ["message", "callback_query"], "drop_pending_updates": False}, timeout=20)
+        except Exception as e:
+            self._webhook_msg = f"Telegram no aceptó el webhook ({_limpiar_rutas(str(e))[:80]})"
+            self.log("Modo ahorro: " + self._webhook_msg, "warn")
+            return False
+        self.estado["webhook"] = True
+        self.log("Modo ahorro: Telegram me avisa por webhook (ya no pregunto sin parar).", "info")
+        return True
+
+    def recibir_update(self, upd) -> bool:
+        """Llega por el webhook. Se atiende en segundo plano y de a uno (igual que cuando la central preguntaba a Telegram)."""
+        if not isinstance(upd, dict):
+            return False
+        uid = upd.get("update_id")
+        with self._lock_upd:
+            if uid is not None and uid in self._upd_vistos:
+                return True                                   # Telegram reintenta si tardamos: no se atiende dos veces
+            if uid is not None:
+                self._upd_vistos = (self._upd_vistos + [uid])[-300:]
+        def atender():
+            with self._lock_upd:
+                try:
+                    self._procesar_update(upd)
+                except Exception as e:
+                    self.log(f"Error atendiendo un mensaje: {e}", "warn")
+        threading.Thread(target=atender, daemon=True).start()
+        return True
+
     def _sincronizar_registro(self):
         """Cada minuto, en segundo plano: si borraste un PC de la tabla con un script, el bot lo quita de su lista."""
         if not self.almacen or not self._bd_ok or self._sync_reg_activo or self.ahora() - self._t_sync_reg < 60:
+            return
+        if self.ahorro and not self._hay_trabajo():                # en modo ahorro no se toca la base si no hay trabajo: la central puede dormir
             return
         self._t_sync_reg, self._sync_reg_activo = self.ahora(), True
 
@@ -367,7 +462,8 @@ class Central:
 
     def estado_disco(self) -> dict:
         """Para /salud: ¿lo que se guarda sobrevive a un push? (base de datos Neon o Volume)"""
-        return {"guarda_en_disco": self._persistente(), "guarda_en": self._donde_guarda(), "pcs_recuperados": self.n_recuperados,
+        return {"modo_ahorro": self.ahorro, "webhook": bool(self.estado.get("webhook")), "hay_trabajo": self._hay_trabajo(),
+                "guarda_en_disco": self._persistente(), "guarda_en": self._donde_guarda(), "pcs_recuperados": self.n_recuperados,
                 "guardado_hace_seg": (int(self.ahora() - self._t_guardado) if self._t_guardado else None),
                 **({"base_de_datos": "ok" if self._bd_ok and not self.almacen.ultimo_error else ("error: " + (self.almacen.ultimo_error or "sin leer"))} if self.almacen else {})}
 
@@ -394,6 +490,7 @@ class Central:
                      "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off", "silencio_desde", "silencio_hasta")}},
                      "retenidos": self.retenidos[-MAX_RETENIDOS:],
                      "registrados": self.registrados,
+                     "despliegue": self.despliegue_actual,
                      "version_armador": {k: self.ver[k] for k in ("avisada", "n_rec", "t_aviso")},
                      "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p), "avisar_offline": p.avisar_offline,
                                  "snap": p.snap, "av": p.av, "oculto": p.oculto, "oculto_firma": p.oculto_firma, "fin_visto": p.fin_visto,
@@ -566,6 +663,13 @@ class Central:
                         continue
                     self.log(f"Telegram conectado ({self.estado['bot']}).", "info")
                     espera = 2
+                    if self._activar_webhook():
+                        self._avisar_arranque()
+                        return                                     # modo ahorro: no hace falta preguntar a Telegram, él nos llama
+                    try:
+                        self.api.llamar("deleteWebhook", {"drop_pending_updates": False}, timeout=15)   # por si antes se usó el webhook
+                    except Exception:
+                        pass
                     self._avisar_arranque()
                 for upd in self.api.get_updates(offset, 20):
                     offset = max(offset, upd["update_id"] + 1)
@@ -588,6 +692,11 @@ class Central:
         if self._arranque_avisado:
             return
         self._arranque_avisado = True
+        if self.ahorro and (not self.cfg.get("avisar_arranque", True)
+                            or (self.despliegue_actual and self.despliegue_actual == self._despliegue_guardado and self._bd_ok)):
+            return                       # en modo ahorro la central se duerme y despierta sola: solo se avisa cuando es una publicación nueva
+        if self.despliegue_actual != self._despliegue_guardado:
+            self._sucio = True
         if self.almacen and not self._bd_ok:
             disco = "\n⚠️ No pude leer mi base de datos (Neon). No voy a guardar nada hasta lograrlo, para no borrar lo que ya había. Revisa la variable DATABASE_URL en Railway."
         elif self.almacen and self.n_recuperados:
@@ -600,6 +709,12 @@ class Central:
             disco = f"\n💾 Recuperé el estado de {self.n_recuperados} PC (lo terminado y lo que borraste sigue igual)."
         else:
             disco = "\n💾 Guardo el estado en disco: un reinicio ya no borra nada."
+        if self.ahorro:
+            if self.estado.get("webhook"):
+                disco += (f"\n😴 Modo ahorro: me duermo cuando ningún PC está corriendo (los PC en reposo reportan cada {max(1, int(self.cfg.get('reposo_s') or 1800) // 60)} min). "
+                          "Si un PC se cae con una corrida a medias, sigo despierta avisándote.")
+            else:
+                disco += f"\n⚠️ Modo ahorro activado, pero {self._webhook_msg or 'no pude usar el webhook'}: sigo preguntando a Telegram y no podré dormir."
         self.notificar("🟢 La central de avisos arrancó (o se reinició). Vigilo los PC y te aviso sola; no necesitas escribir comandos." + disco)
 
     def _bucle_avisos(self, stop):
@@ -627,6 +742,8 @@ class Central:
                 self.notificar(f"🆕 Se conectó un PC nuevo: {nombre}.") if self.chats() else None
             volvio = pc.offline
             pc.snap, pc.last_seen, pc.version = snap, ahora, _txt(version, 20)
+            if snap["running"]:
+                pc.t_marcha = ahora
             pc.avisar_offline, pc.offline = True, False
             if pc.oculto and (snap["running"] or snap["inicio_ts"] != pc.oculto_firma):
                 pc.oculto = False                                  # un PC borrado reaparece solo si arranca una corrida nueva
@@ -651,7 +768,7 @@ class Central:
             self._sucio = True
         if probar:
             self.notificar(f"✅ Prueba desde «{nombre}»: la central recibe sus reportes ({len(self.chats())} chat(s) vinculado(s)).", forzar=True)
-        return {"ok": True, "hora": ahora, "intervalo": 5 if snap["running"] else 15,
+        return {"ok": True, "hora": ahora, "intervalo": self._intervalo_para(pc, snap),
                 "comandos": [{"id": c["id"], "tipo": c["tipo"], "args": c["args"]} for c in cmds]}
 
     def recibir_resultado(self, nombre, cmd_id, ok, datos, archivo_b64=None, nombre_archivo="reporte.xlsx") -> dict:
@@ -1599,6 +1716,7 @@ class Central:
         self._vigilar_version(ahora)
         self._vaciar_retenidos()
         self._sincronizar_registro()
+        self._latido_red()
 
     # ── versión nueva del Armador (GitHub Releases) ───────────
     def _traer_release_http(self):
@@ -1823,7 +1941,7 @@ class Central:
         tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
         if not pc.offline:
             # tras un reinicio de la central se da el mismo margen a los PC antes de darlos por caídos
-            if ahora - max(pc.last_seen, self._t_inicio) <= off_min * 60:
+            if ahora - max(pc.last_seen, self._t_inicio) <= self._umbral_silencio(pc, off_min):
                 return
             pc.offline, pc.t_aviso_off = True, ahora
             if pc.avisar_offline and not completo_sin_fin and self._tiene_pendientes(pc):

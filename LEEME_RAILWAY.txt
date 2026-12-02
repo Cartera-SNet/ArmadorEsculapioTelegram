@@ -138,3 +138,14 @@ COMPROBAR QUE RAILWAY PUBLICÓ UNA VERSIÓN NUEVA
 --------------------------------------------
 Abre  https://TU-CENTRAL/salud  : además de "telegram": true debe decir la versión ("version": "1.3").
 Si dice otra, Railway todavía no terminó de desplegar o el git push no se hizo.
+
+
+MODO AHORRO (v2.3) — Railway Serverless
+---------------------------------------
+- railway.json ya trae  "sleepApplication": true  (Railway duerme el servicio cuando no se usa).
+  En Railway: servicio -> Settings -> Serverless debe estar activado. Se aplica al publicar (git push).
+- Telegram avisa por webhook (la central toma su dirección de RAILWAY_PUBLIC_DOMAIN; si falla, define URL_PUBLICA).
+- Los PC en reposo reportan cada REPOSO_MIN minutos (30). Hace falta el Armador 2.7 en los PC.
+- La central NO duerme mientras haya una corrida, un PC caído con aviso pendiente o un resumen de silencio por mandar.
+- Variables: AHORRO=0 (apagar el modo ahorro) · REPOSO_MIN=30 · REPOSO_TRAS_MIN=20 · AVISAR_ARRANQUE=0 · URL_PUBLICA
+- Comprobar: https://TU-CENTRAL/salud  ->  "version": "2.3", "modo_ahorro": true, "webhook": true

@@ -17,8 +17,12 @@ Variables de entorno (Railway → Variables):
   SILENCIO_DESDE=22 · SILENCIO_HASTA=6  horario de silencio (hora de Colombia): solo llegan avisos graves; lo demás se junta (igual desde=hasta = sin silencio). También: /silencio 22 6
   ZONA_HORARIA=America/Bogota  zona de las horas que muestra el bot
   REVISAR_VERSION_HORAS=6     cada cuántas horas consulta si hay una versión nueva del Armador (0 = no avisar de versiones)
+  AHORRO=1              modo ahorro (por defecto activo): Railway puede dormir la central cuando ningún PC corre; AHORRO=0 lo apaga
+  REPOSO_MIN=30         cada cuántos minutos reporta un PC en reposo (solo modo ahorro)  ·  REPOSO_TRAS_MIN=20 minutos «despierto» tras terminar una corrida
+  URL_PUBLICA           dirección pública de la central (se toma sola de Railway; solo si falla)  ·  AVISAR_ARRANQUE=0 no avisar «arrancó» en cada publicación
   OCULTAR_TERMINADOS_MIN=120  minutos después de terminar para quitar solo un PC ✅ terminado de /estado (0 = no se quita solo)
 """
+import hmac
 import json
 import os
 import threading
@@ -29,7 +33,7 @@ from flask import Flask, jsonify, request
 
 from central import Central, nombre_pc_valido, sanear_snap
 
-VERSION = "2.2"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.3"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -79,6 +83,12 @@ def cfg_desde_entorno() -> dict:
         "telegram_api": os.environ.get("TELEGRAM_API", "https://api.telegram.org"),
         "anthropic_api": os.environ.get("ANTHROPIC_API", "https://api.anthropic.com"),
         "data_dir": data_dir,
+        "ahorro": os.environ.get("AHORRO", "1").strip() != "0",          # modo ahorro: AHORRO=0 lo apaga
+        "reposo_s": min(3600, max(60, _entero("REPOSO_MIN", 30) * 60)),    # cada cuánto reporta un PC en reposo (minutos)
+        "reposo_tras_min": max(0, _entero("REPOSO_TRAS_MIN", 20)),         # minutos «despierto» (reporte cada 15 s) después de terminar una corrida
+        "url_publica": (os.environ.get("URL_PUBLICA", "").strip() or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()),
+        "despliegue": os.environ.get("RAILWAY_DEPLOYMENT_ID", "").strip(),
+        "avisar_arranque": os.environ.get("AVISAR_ARRANQUE", "1").strip() != "0",
         "database_url": os.environ.get("DATABASE_URL", "").strip(),     # base Neon/Postgres: la clave va SOLO en Railway, nunca en el código
     }
 
@@ -156,6 +166,20 @@ def _autenticar():
 def salud():
     return jsonify({"ok": True, "servicio": "Central de Armador de Casos", "version": VERSION, "pcs": len(central.pcs),
                     "telegram": central.estado["conectado"], "bot": central.estado["bot"], **central.estado_disco()})
+
+@app.route("/telegram/<secreto>", methods=["POST"])
+def telegram_webhook(secreto):
+    """Modo ahorro: Telegram manda aquí cada mensaje o botón. Solo vale con el secreto que la central le dio (en la dirección y en la cabecera)."""
+    if not central.api:
+        return "no", 404
+    esperado = central.secreto_webhook()
+    cab = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not (hmac.compare_digest(secreto, esperado) and hmac.compare_digest(cab, esperado)):
+        return "no", 404
+    upd = request.get_json(silent=True)
+    if not central.recibir_update(upd):
+        return "mal", 400
+    return "ok"
 
 @app.route("/api/reportar", methods=["POST"])
 def reportar():

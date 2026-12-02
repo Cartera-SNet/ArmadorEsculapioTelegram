@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.2)
+# Manual de usuario — Central de Armador de Casos (versión 2.3)
 
 ## Qué es
 
@@ -6,7 +6,19 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.2) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.3, «modo ahorro») en Railway
+
+**Qué cambia en 2.3:** Railway puede **dormir** la central cuando ningún PC está corriendo y despertarla sola cuando haga falta (más abajo, «Novedades de la versión 2.3»).
+Para que funcione hay que hacer **3 cosas**: publicar este zip, tener «Serverless» activado en Railway y actualizar el Armador a la **2.7** en los PC.
+
+A. **Publica el zip** (pasos 1 a 4 de abajo). El archivo nuevo `railway.json` ya trae `sleepApplication: true`, o sea que le dice a Railway que duerma el servicio.
+B. **Revisa el interruptor en Railway:** tu servicio del bot → **Settings** → **Serverless** → debe estar **activado**. (Es el interruptor que dijiste que ya activaste.)
+   Railway solo aplica ese cambio cuando el servicio se vuelve a publicar: el `git push` del paso 2 ya lo hace.
+C. **Actualiza el Armador a la 2.7 en cada PC** (se actualiza solo cuando publicas el release; ver LEEME del Armador). **Sin la 2.7, los PC en reposo
+   siguen reportando cada 15 segundos y la central nunca duerme.** Con una central 2.3 y PC viejos, todo funciona igual que antes, solo que sin dormir.
+D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.3"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
+   «🟢 La central arrancó» en Telegram: te dice por qué (por ejemplo, que no encontró la dirección pública). Para apagar todo el modo ahorro: variable `AHORRO=0` en Railway.
+E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormida, la primera respuesta puede tardar unos segundos (se está despertando); Telegram reintenta solo.
 
 0. **ANTES del push (una sola vez): conecta la base de datos Neon.** En Railway → tu servicio del bot → **Variables** → **New Variable**:
    nombre `DATABASE_URL`, valor = la dirección de conexión de Neon (la que empieza con `postgresql://…`; en Neon: *Connect* → copiar). Guarda.
@@ -15,11 +27,11 @@ preguntas sirven solo si quieres consultar algo.
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.2: registro permanente de PC en la base de datos"
+   git commit -m "Central 2.3: modo ahorro (Railway Serverless)"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.2"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.3"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -30,7 +42,7 @@ preguntas sirven solo si quieres consultar algo.
 
 No necesitas `npm`, `wrangler` ni crear nada nuevo: es el mismo servicio de Railway.
 
-Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 2.2**
+Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 2.7**
 (ver más abajo «Por qué a veces no llega el aviso final»).
 
 ## ⚠️ IMPORTANTE: base de datos Neon (para que un push no borre nada)
@@ -58,6 +70,34 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 2.3 — modo ahorro (Railway Serverless)
+
+**La idea:** Railway cobra por el tiempo que el servicio está despierto. Con «Serverless» activado, Railway **duerme** el servicio si pasan unos 5 minutos
+sin que salga ningún tráfico de él hacia afuera (a internet, a Neon, a Telegram…). Antes la central preguntaba a Telegram sin parar, hablaba con Neon
+cada minuto y cada PC reportaba cada 15 s: **nunca iba a dormir**. Ahora:
+
+- **Telegram avisa a la central (webhook)** en vez de que ella le pregunte todo el tiempo. Cuando escribes algo, Telegram llama a la central y ella despierta.
+- **Los PC en reposo reportan cada 30 minutos** (antes cada 15 s). En cuanto un PC inicia una corrida, el Armador 2.7 lo avisa en 5 s y vuelve a reportar cada 5 s;
+  mientras haya un PC corriendo, todos reportan cada 15 s y la central no duerme.
+- **Un PC que termina una corrida sigue reportando cada 15 s durante 20 minutos más** (por si pides su Excel); después vuelve al reposo largo.
+- **La central no duerme mientras tenga algo que vigilar:** un PC corriendo, un PC que se cayó con una corrida a medias (se queda despierta hasta mandar el
+  «ÚLTIMO AVISO»), o un «Resumen del horario de silencio» por mandar. Para eso hace una llamada muy barata a Telegram cada 2 minutos.
+- **No toca la base de datos cuando no hay nada que hacer** (la revisión de PC borrados con el script se hace solo mientras hay trabajo o al despertar).
+- **El aviso «🟢 La central arrancó» ya no sale cada vez que despierta**: solo cuando publicas una versión nueva (push). Si no lo quieres ni así: variable `AVISAR_ARRANQUE=0`.
+
+**Lo que cambia para ti (son los costos del ahorro):**
+- La primera respuesta después de un rato dormida puede tardar unos segundos; si falla, Telegram y los PC reintentan solos.
+- Si pides el **Excel de un PC que lleva más de 20 min en reposo**, la orden le llega en su próximo reporte (hasta 30 min). Si lo necesitas ya, entra a ese PC y pulsa Descargar Excel,
+  o espera. Mientras haya una corrida en otro PC, todos reportan cada 15 s y la orden llega rápido.
+- Un PC en reposo que se apaga ya no se marca «sin reportar» a los 3 min sino después de más de 1 hora (lo normal en reposo largo). Los PC **con corrida en marcha** siguen avisándose a los 3 min, igual que antes.
+- Borrar un PC con el script SQL se nota apenas la central despierte (o en 1 minuto si hay trabajo).
+
+**Variables (opcionales, en Railway):** `AHORRO=0` apaga el modo ahorro y vuelve a como era (Telegram por consulta, sin dormir) · `REPOSO_MIN=30` cada cuántos minutos reporta un PC en reposo ·
+`REPOSO_TRAS_MIN=20` minutos «despierto» después de terminar una corrida · `AVISAR_ARRANQUE=0` · `URL_PUBLICA` (solo si la central no toma sola su dirección de Railway).
+
+**Cómo saber si está durmiendo:** en Railway, tu servicio deja de mostrar logs nuevos mientras nada corre y el panel lo marca como dormido/inactivo; en `/salud` verás `"hay_trabajo": false`.
+Si nunca duerme, casi siempre es porque queda algún PC con el Armador viejo (anterior a la 2.7), o porque hay una corrida o un resumen de silencio pendiente.
 
 ## Novedades de la versión 2.2
 
@@ -297,6 +337,7 @@ siguiente reporte, la central se queda con el último dato «corriendo, 380/380�
 | Cambiar cada cuánto se revisa si hay versión nueva del Armador (o apagarlo) | Variable `REVISAR_VERSION_HORAS` en Railway (6 por defecto; `0` = no avisar de versiones) |
 | Cambiar cuánto tardan en quitarse solos los ✅ terminados | Variable `OCULTAR_TERMINADOS_MIN` en Railway, en minutos (120 = 2 h; `0` = no se quitan solos) |
 | Cambiar el horario de silencio de noche | `/silencio 23 5` en Telegram (o variables `SILENCIO_DESDE` / `SILENCIO_HASTA` en Railway; si son iguales, no hay silencio) |
+| Apagar o ajustar el modo ahorro (dormir) | Variables `AHORRO`, `REPOSO_MIN`, `REPOSO_TRAS_MIN` en Railway (ver «Novedades de la versión 2.3») |
 | Cambiar la zona horaria de las horas | Variable `ZONA_HORARIA` en Railway (por defecto `America/Bogota`) |
 | Consultar el estado | «cómo van todos», `/estado`, `/excel`, `/ayuda` |
 
@@ -340,6 +381,9 @@ vive solo en Railway. Solo reciben avisos los chats vinculados.
 - `central.py`: avisos (`_tick_pc`, `_vigilar_atasco`, `_vigilar_conexion`, `_avisar_fin`), los estados de un PC
   (`_estado_pc`, `_completo`), `/estado` (`_estado_todos`, `_estado_uno`), `/borrar` y los botones (`_cmd_borrar`,
   `_procesar_boton`) y respuestas.
+- Modo ahorro (2.3): `_hay_trabajo`, `_intervalo_para`, `_umbral_silencio`, `_latido_red`, `_activar_webhook`, `recibir_update` en `central.py`; ruta `/telegram/<secreto>` en `servidor.py`.
 - `motor.py`: cliente de Telegram, intenciones y textos de ayuda.
 - Prueba local: define las variables y ejecuta `python servidor.py` (requiere `requirements.txt`).
   Usa un bot de pruebas: dos programas con el mismo token se pelean.
+  Con el modo ahorro la central le cambia el webhook al bot; si pruebas en tu PC con el token real, **le quitas el webhook a la central de Railway** y deja de recibir mensajes.
+  Por eso usa un bot de pruebas, o pon `AHORRO=0` y, al terminar, reinicia el servicio en Railway para que vuelva a registrar su webhook.

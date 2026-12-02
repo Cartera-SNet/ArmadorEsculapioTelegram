@@ -68,6 +68,23 @@ class AlmacenPg:
             return {pc: ver for pc, ver in con.execute("SELECT pc, version FROM pcs_registrados")}
         return self._con_reintentos(f)
 
+    def reiniciar_registro(self, marca):
+        """Empezar de cero UNA sola vez: borra pcs_registrados y versiones_pc y deja anotada la marca en la misma operación
+        (si la marca ya está, no toca nada). Devuelve (ok, se_reinicio)."""
+        def f(con):
+            with con.transaction():
+                fila = con.execute("SELECT valor FROM estado_central WHERE clave = 'base_registro'").fetchone()
+                if fila and fila[0] == marca:
+                    return False
+                con.execute("DELETE FROM pcs_registrados")
+                con.execute("DELETE FROM versiones_pc")
+                con.execute("""INSERT INTO estado_central (clave, valor, actualizado) VALUES ('base_registro', %s, now())
+                               ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor, actualizado = now()""", (marca,))
+                return True
+        with self._mutex:
+            ok, hizo = self._con_reintentos(f)
+        return ok, bool(hizo)
+
     # ── escritura ──
     def _escribir(self, texto, versiones, registro=()):
         def f(con):

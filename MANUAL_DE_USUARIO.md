@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.4)
+# Manual de usuario — Central de Armador de Casos (versión 2.7)
 
 ## Qué es
 
@@ -6,9 +6,18 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.4) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.7) en Railway
 
-**Qué cambia en 2.4:** además del «¿eres tú?» por ID de PC (ver «Novedades de la versión 2.4»), esta versión incluye el **modo ahorro de la 2.3**: Railway puede **dormir** la central cuando ningún PC está corriendo y despertarla sola cuando haga falta (más abajo, «Novedades de la versión 2.3»).
+**Qué cambia en 2.7 (léelo antes de publicar):**
+- 🧹 **Al arrancar por primera vez, la 2.7 BORRA todos los PC registrados** (tabla `pcs_registrados`) **y su historial de versiones** (`versiones_pc`). Es **una sola vez**: empezamos de cero con los PC. No hace falta correr SQL.
+  Solo se salvan los PC que estén corriendo en ese momento. Cada PC se vuelve a registrar solo al reportar y **desde ahí queda fijo para siempre**.
+- Desde el Armador **3.1** el ID de un PC es **único**; si es el mismo equipo con otro nombre, la central **conserva el nombre ya guardado** (ver «Novedades de la versión 2.7»).
+- Para que todo funcione hay que **publicar también el Armador 3.1** en los PC.
+**Qué traía la 2.5 (solo del bot):** `/eliminar` (igual que `/borrar`), botón «🗑 Borrar» en `/estado`,
+`/borrar` visible en el menú de Telegram, aviso de **ID repetido** y `/olvidar` más seguro (ver «Novedades de la versión 2.5»).
+**Si en `/salud` todavía ves `"version": "2.1"`, el bot en Railway NO está actualizado**: por eso no aparecía el «¿eres tú?» ni las funciones nuevas. Hay que hacer el `git push` de abajo.
+
+**Qué traía la 2.4:** además del «¿eres tú?» por ID de PC (ver «Novedades de la versión 2.4»), esta versión incluye el **modo ahorro de la 2.3**: Railway puede **dormir** la central cuando ningún PC está corriendo y despertarla sola cuando haga falta (más abajo, «Novedades de la versión 2.3»).
 Para que funcione hay que hacer **3 cosas**: publicar este zip, tener «Serverless» activado en Railway y actualizar el Armador a la **2.8** en los PC.
 
 A. **Publica el zip** (pasos 1 a 4 de abajo). El archivo nuevo `railway.json` ya trae `sleepApplication: true`, o sea que le dice a Railway que duerma el servicio.
@@ -16,7 +25,7 @@ B. **Revisa el interruptor en Railway:** tu servicio del bot → **Settings** �
    Railway solo aplica ese cambio cuando el servicio se vuelve a publicar: el `git push` del paso 2 ya lo hace.
 C. **Actualiza el Armador a la 2.8 en cada PC** (se actualiza solo cuando publicas el release; ver LEEME del Armador). **Sin la 2.7 o más, los PC en reposo
    siguen reportando cada 15 segundos y la central nunca duerme.** Con una central 2.3 y PC viejos, todo funciona igual que antes, solo que sin dormir.
-D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.4"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
+D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.7"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
    «🟢 La central arrancó» en Telegram: te dice por qué (por ejemplo, que no encontró la dirección pública). Para apagar todo el modo ahorro: variable `AHORRO=0` en Railway.
 E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormida, la primera respuesta puede tardar unos segundos (se está despertando); Telegram reintenta solo.
 
@@ -27,11 +36,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.4: eres tu por ID de PC + modo ahorro"
+   git commit -m "Central 2.7: registro desde cero, ID unico, mismo PC conserva nombre, /eliminar"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.4"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.7"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -70,6 +79,41 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 2.7 — registro desde cero e ID único (Armador 3.1)
+
+- **Empezar de cero (una sola vez):** el primer arranque de la 2.7 borra todos los PC registrados y su historial de versiones, y anota en la base una marca
+  (`estado_central`, clave `base_registro` = `3.1`). Los arranques siguientes **no** vuelven a borrar. Si la base no responde, no borra nada y lo intenta en el próximo arranque.
+  En Telegram llega «🧹 Registro de PC reiniciado a cero».
+- **La regla (Armador 3.1 o más):** cada PC manda una **huella de su equipo** (un código mezclado, no su información). Si llega un nombre cuyo ID (SNET018) ya está registrado con otro nombre:
+  - **Es el mismo equipo** (misma huella) → la central **conserva el nombre ya guardado**; el Armador lo adopta solo y lo anota en su registro. Te llega un aviso ⚠️.
+  - **Es otro equipo, o no puede probar que es el mismo** → la central **lo rechaza** (error 409): no se registra ni aparece en `/estado`, y te llega un aviso ⛔ (una vez por hora).
+    En el Armador sale «Ese ID de PC ya está registrado en la central con otro nombre…»; hay que abrir el botón Telegram y elegir **«Sí, soy yo»**.
+  - Los Armador **anteriores a 3.1** no se bloquean (para no dejarlos mudos): solo generan el aviso «⚠️ mismo ID».
+- **Si un nombre pasa a otro equipo** (reinstalaron Windows o cambiaron el PC): la central avisa «⚠️ ahora reporta desde OTRO equipo» y actualiza la huella.
+- **Para cambiar el nombre de un PC a propósito:** `/olvidar NOMBRE COMPLETO` + el `DELETE` que te da el bot en Neon, y luego guardar el nombre nuevo en el Armador.
+- **Para volver a empezar de cero en el futuro:** en Neon → SQL Editor: `DELETE FROM public.pcs_registrados; DELETE FROM public.versiones_pc;` y luego `/olvidar` de los que queden en `/estado`.
+
+## Novedades de la versión 2.5 — borrar con facilidad y ID repetido
+
+- **`/eliminar`** funciona igual que `/borrar` (también `/quitar`). Sirve para un PC con error, detenido, terminado, sin reportar o apagado: lo quitas
+  **antes** de que pasen las 2 horas. Un PC **en marcha** nunca se borra.
+- **Botón «🗑 Borrar»** en cada PC de `/estado` que no está corriendo (si está sin reportar, pide confirmación). Y debajo de cada PC parado sale la línea `🗑 /borrar CODIGO`.
+- **`/borrar` ya sale en el menú** de comandos de Telegram (el botón «/» junto al teclado).
+- **Aviso de ID repetido:** si hay dos PC con el mismo ID (ej. «SNET018 - PC VICTOR» y «SNET018 PC VICTOR»), `/estado` y `/pcs` muestran
+  «⚠️ Mismo ID repetido» con los dos nombres. Casi siempre es el mismo PC con el nombre escrito distinto.
+- **`/olvidar` ahora no adivina:** si el texto coincide con varios PC te los lista y te pide el **nombre completo**
+  (`/olvidar SNET018 PC VICTOR`). Cuando quita uno, te escribe el comando SQL exacto para borrarlo de la base.
+
+**Cómo arreglar un PC repetido (ej. SNET018):**
+1. En el PC, abre el Armador → botón Telegram → deja el nombre **correcto** y guarda (así deja de reportar con el nombre malo).
+2. En Telegram: `/olvidar NOMBRE COMPLETO DEL QUE SOBRA` (el bot te devuelve el comando SQL).
+3. En Neon → *SQL Editor* ejecuta ese comando, por ejemplo: `DELETE FROM public.pcs_registrados WHERE pc = 'SNET018 PC VICTOR';`
+   (Para ver todos: `SELECT * FROM public.pcs_registrados ORDER BY pc;`)
+4. Si no haces el paso 1, el PC se vuelve a registrar solo con el nombre malo.
+
+**Por qué no salió «ya estaba registrado» al registrarlo:** esa pregunta solo existe en el bot 2.4+ **y** en el Armador 2.8+. Con el bot todavía en 2.1,
+la central no podía avisar. Además solo aparece cuando **tú cambias el nombre** en el diálogo del Armador y ese ID ya existe con otro nombre.
 
 ## Novedades de la versión 2.4 — el ID del PC y la pregunta «¿eres tú?»
 
@@ -251,6 +295,8 @@ Antes (versión anterior):
 | `/estado` | Cómo van **todos** los PC, ordenados por grupos, con una línea de resumen arriba. Si es muy largo, llega en 2 o más mensajes (por grupos). |
 | `/estado NOMBRE` | El detalle de **un** PC: avance, ✅/❌, hora de inicio, último reporte y avisos enviados. Ej.: `/estado andres`, `/estado SNET100`. Si el nombre coincide con varios, te muestra las opciones; si con ninguno, te lo dice. |
 | `/borrar` | Quita de la lista **todos** los PC terminados (✅) y los que completaron sin confirmar (🏁). Responde cuántos borró y cuáles. **Nunca** borra un PC en marcha. |
+| `/eliminar NOMBRE` | Lo mismo que `/borrar NOMBRE`. También hay botón «🗑 Borrar» en `/estado`. |
+| `/olvidar NOMBRE COMPLETO` | Saca un PC de la lista y te da el comando SQL para borrarlo de la base. Si hay varios parecidos, te los lista. |
 | `/borrar NOMBRE` | Quita solo ese PC. Si está **sin reportar (⚠️)**, antes te pide confirmación con los botones «Sí, borrar» / «Cancelar» (también sirve responder SÍ o NO). |
 | `/avisos N` | Cuántos avisos manda la central por PC con problema (sin reportar, sin avance o mismo caso) antes del último (por defecto 15, mínimo 2). Ej.: `/avisos 20`. |
 | `/excel todos` | Un solo Excel con los resultados de todos los PC (columna «PC»). También sale con el botón de `/estado`. |
@@ -260,7 +306,7 @@ Antes (versión anterior):
 | `/avisos on` · `/avisos off` | Activa o silencia todos los avisos automáticos. |
 | `/ayuda` | La lista de comandos. |
 
-Otros comandos que ya existían: `/pcs`, `/errores`, `/faltantes`, `/pendientes`, `/caso N`, `/excel`, `/log`, `/detener`, `/olvidar NOMBRE`.
+Otros comandos que ya existían: `/pcs`, `/errores`, `/faltantes`, `/pendientes`, `/caso N`, `/excel`, `/log`, `/detener`.
 También puedes escribir con tus palabras («cómo van todos» muestra lo mismo que `/estado`).
 
 ## Los estados de un PC (los que ves en `/estado`)
@@ -396,6 +442,8 @@ vive solo en Railway. Solo reciben avisos los chats vinculados.
 - `central.py`: avisos (`_tick_pc`, `_vigilar_atasco`, `_vigilar_conexion`, `_avisar_fin`), los estados de un PC
   (`_estado_pc`, `_completo`), `/estado` (`_estado_todos`, `_estado_uno`), `/borrar` y los botones (`_cmd_borrar`,
   `_procesar_boton`) y respuestas.
+- 2.7: `_reiniciar_registro` (y `AlmacenPg.reiniciar_registro`), `resolver_pc`, `mismo_equipo`, `huellas` y `BASE_REGISTRO` en `central.py`; `/api/reportar` (409 / `nombre_oficial`) y `/api/nombre` (`mismo_pc`) en `servidor.py`.
+- 2.5: `_cmd_olvidar`, `_ids_repetidos`, `_aviso_ids_repetidos`, botón `pc:b:ID` en `_boton_pc`.
 - ID de PC (2.4): `id_de_pc`, `id_texto`, `nombre_con_mismo_id` en `central.py`; ruta `/api/nombre` en `servidor.py`.
 - Modo ahorro (2.3): `_hay_trabajo`, `_intervalo_para`, `_umbral_silencio`, `_latido_red`, `_activar_webhook`, `recibir_update` en `central.py`; ruta `/telegram/<secreto>` en `servidor.py`.
 - `motor.py`: cliente de Telegram, intenciones y textos de ayuda.

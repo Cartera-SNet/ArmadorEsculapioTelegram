@@ -125,6 +125,9 @@ def _id_pc(nombre) -> str:
     """Identificador corto y estable de un PC para los botones (sirve aunque la central se reinicie)."""
     return hashlib.md5(str(nombre).encode("utf-8")).hexdigest()[:6]
 
+BASE_REGISTRO = "3.1"                  # el registro de PC empieza de cero una sola vez en esta base (ver _reiniciar_registro)
+MIN_VERSION_ID_UNICO = (3, 1, 0, 0)          # desde esta versión del Armador, el ID de un PC no se puede repetir
+
 def _version_tupla(texto) -> tuple:
     """'v2.5.0' -> (2, 5, 0, 0). Ignora sufijos como '-beta'."""
     base = re.split(r"[-+ ]", str(texto or "").strip().lstrip("vV"), maxsplit=1)[0]
@@ -225,12 +228,14 @@ class Central:
         self._t_inicio, self._arranque_avisado = ahora(), False
         self._sucio, self._t_guardado = False, 0.0
         self.almacen, self._bd_ok, self._t_reintento_bd = None, True, 0.0
+        self.huellas, self._base_registro, self._nota_reinicio, self._avisados_id = {}, "", "", {}   # huella del equipo de cada PC registrado
         self.registrados, self._reg_sync, self._reg_nuevos = {}, set(), set()    # PC registrados (solo se borran a mano en la base)
         self._t_sync_reg, self._sync_reg_activo = 0.0, False
         if self.cfg.get("database_url"):
             from almacen import AlmacenPg
             self.almacen = AlmacenPg(self.cfg["database_url"], self.log)
         self._cargar()
+        self._reiniciar_registro()
         self._cargar_registro(primera=True)
 
     # ── persistencia (base de datos Neon si hay DATABASE_URL; si no, Volume; si no, solo en memoria) ──
@@ -306,7 +311,40 @@ class Central:
                 pc.av = self._av_desde_disco(pc.snap, v["av"], ahora)
             self.pcs[nombre] = pc
         self.registrados.update({str(k): (_flt(v) or 0.0) for k, v in (d.get("registrados") or {}).items()})
+        self.huellas.update({str(k): _txt(v, 40) for k, v in (d.get("huellas") or {}).items() if _txt(v, 40)})
+        self._base_registro = _txt(d.get("base_registro"), 10)
         self.n_recuperados = len(self.pcs)
+
+    def _reiniciar_registro(self):
+        """Desde el Armador 3.1 el registro de PC empieza de cero (una sola vez): se borran todos los PC registrados y su historial
+        de versiones; cada PC se registra al reportar y desde ahí queda fijo, sin IDs repetidos. Los PC con una corrida en marcha
+        no se pierden (se registran solos en silencio). Si la base no responde no se hace nada y se reintenta en el próximo arranque."""
+        if self.almacen:
+            if not self._bd_ok:
+                return
+            ok, hizo = self.almacen.reiniciar_registro(BASE_REGISTRO)
+            if not ok:
+                return
+        else:
+            hizo = self._base_registro != BASE_REGISTRO
+        self._base_registro = BASE_REGISTRO
+        if not hizo:
+            return
+        ahora = self.ahora()
+        with self.lock:
+            antes = len(self.registrados | {n: 0 for n in self.pcs})
+            self.registrados.clear(); self.huellas.clear(); self._reg_nuevos.clear()
+            vivos = sorted((p for p in self.pcs.values() if p.last_seen is not None and ahora - p.last_seen < 600 and self._corriendo(p)),
+                           key=lambda p: -(p.last_seen or 0))
+            quedan, ids = {}, set()
+            for p in vivos:                                        # un solo PC por ID (el que reportó más reciente)
+                i = id_de_pc(p.nombre)
+                if i not in ids:
+                    ids.add(i); quedan[p.nombre] = p
+            self.pcs.clear(); self.pcs.update(quedan)
+            self._sucio = True
+        self._nota_reinicio = (f"\n🧹 Registro de PC reiniciado a cero (Armador 3.1): borré {antes} PC registrado(s). Cada PC se registra de nuevo al reportar "
+                               "y desde ahí queda fijo; ya no se permiten dos nombres con el mismo ID.")
 
     def _cargar_registro(self, primera=False):
         """Lee la tabla pcs_registrados (base de datos) y la aplica. Sin base de datos, todo PC recuperado cuenta como registrado."""
@@ -346,6 +384,9 @@ class Central:
                 self.registrados.setdefault(n, ahora)
             self._reg_nuevos -= set(regs)
             self._reg_sync = set(regs)
+            for n in list(self.huellas):                           # una huella sin PC registrado ya no sirve
+                if n not in self.registrados:
+                    self.huellas.pop(n, None)
 
     # ── modo ahorro ───────────────────────────────────────────
     def _hay_trabajo(self) -> bool:
@@ -502,7 +543,7 @@ class Central:
                 d = {"chats": sorted(self.chats_dato),
                      "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off", "silencio_desde", "silencio_hasta")}},
                      "retenidos": self.retenidos[-MAX_RETENIDOS:],
-                     "registrados": self.registrados,
+                     "registrados": self.registrados, "huellas": self.huellas, "base_registro": self._base_registro,
                      "despliegue": self.despliegue_actual,
                      "version_armador": {k: self.ver[k] for k in ("avisada", "n_rec", "t_aviso")},
                      "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p), "avisar_offline": p.avisar_offline,
@@ -642,7 +683,8 @@ class Central:
                     {"command": "estado", "description": "Cómo van todos los PC"}, {"command": "pcs", "description": "PC conectados"},
                     {"command": "errores", "description": "Errores de la corrida"}, {"command": "faltantes", "description": "Casos sin HS/OGA"},
                     {"command": "excel", "description": "Pedir el Excel"}, {"command": "detener", "description": "Detener un PC"},
-                    {"command": "version", "description": "Versión del Armador en cada PC"}, {"command": "ayuda", "description": "Qué puedo preguntar"}]}, timeout=15)
+                    {"command": "borrar", "description": "Quitar un PC de la lista"}, {"command": "version", "description": "Versión del Armador en cada PC"},
+                    {"command": "ayuda", "description": "Qué puedo preguntar"}]}, timeout=15)
             except ErrorTelegram:
                 pass
             return True, f"Conectado como @{me.get('username')}"
@@ -728,7 +770,8 @@ class Central:
                           "Si un PC se cae con una corrida a medias, sigo despierta avisándote.")
             else:
                 disco += f"\n⚠️ Modo ahorro activado, pero {self._webhook_msg or 'no pude usar el webhook'}: sigo preguntando a Telegram y no podré dormir."
-        self.notificar("🟢 La central de avisos arrancó (o se reinició). Vigilo los PC y te aviso sola; no necesitas escribir comandos." + disco)
+        self.notificar("🟢 La central de avisos arrancó (o se reinició). Vigilo los PC y te aviso sola; no necesitas escribir comandos." + disco + self._nota_reinicio)
+        self._nota_reinicio = ""
 
     def _bucle_avisos(self, stop):
         while not stop.wait(5):
@@ -743,7 +786,7 @@ class Central:
         esperada = (self.cfg.get("claves_pcs") or {}).get(nombre) or self.cfg.get("clave_pcs")
         return bool(esperada) and bool(clave) and hmac.compare_digest(str(clave), str(esperada))
 
-    def recibir_reporte(self, nombre, snap, version="", probar=False) -> dict:
+    def recibir_reporte(self, nombre, snap, version="", probar=False, huella="") -> dict:
         ahora = self.ahora()
         with self.lock:
             pc = self.pcs.get(nombre)
@@ -759,6 +802,15 @@ class Central:
                                        "Si es el mismo PC, corrige el nombre en el Armador (botón Telegram → «¿Eres tú?»).")
                     else:
                         self.notificar(f"🆕 Se conectó un PC nuevo: {nombre}.")
+            huella = _txt(huella, 40)
+            if huella:                                              # qué equipo es: si el nombre pasa a otro equipo, se avisa
+                vieja = self.huellas.get(nombre)
+                if vieja and vieja != huella:
+                    self._avisar_una_vez(("equipo", nombre), f"⚠️ «{nombre}» ahora reporta desde OTRO equipo (huella distinta). "
+                                                             "Normal si reinstalaron o cambiaron el PC; si no, hay dos PC con el mismo nombre.")
+                if vieja != huella:
+                    self.huellas[nombre] = huella
+                    self._sucio = True
             volvio = pc.offline
             pc.snap, pc.last_seen, pc.version = snap, ahora, _txt(version, 20)
             if snap["running"]:
@@ -789,6 +841,39 @@ class Central:
             self.notificar(f"✅ Prueba desde «{nombre}»: la central recibe sus reportes ({len(self.chats())} chat(s) vinculado(s)).", forzar=True)
         return {"ok": True, "hora": ahora, "intervalo": self._intervalo_para(pc, snap),
                 "comandos": [{"id": c["id"], "tipo": c["tipo"], "args": c["args"]} for c in cmds]}
+
+    def _avisar_una_vez(self, clave, texto, cada_s=3600):
+        """Avisos de ID repetido: el mismo PC reintenta cada pocos segundos, no se manda el mismo aviso más de una vez por hora."""
+        ahora = self.ahora()
+        if ahora - self._avisados_id.get(clave, -1e9) < cada_s:
+            return
+        self._avisados_id[clave] = ahora
+        if self.chats():
+            self.notificar(texto)
+
+    def resolver_pc(self, nombre, version, huella=""):
+        """Desde el Armador 3.1 el ID de un PC es único. Devuelve (nombre_a_usar, bloqueado_por):
+          · nombre ya registrado, ID libre o Armador viejo → (nombre, None), como siempre;
+          · ID usado por otro nombre pero es el MISMO equipo (misma huella) → (nombre_registrado, None): se conserva el nombre guardado;
+          · ID usado por otro nombre y otro equipo (o sin huella que lo pruebe) → (nombre, nombre_registrado): se rechaza."""
+        if _version_tupla(version) < MIN_VERSION_ID_UNICO:
+            return nombre, None
+        with self.lock:
+            if nombre in self.registrados:
+                return nombre, None
+        otro = self.nombre_con_mismo_id(nombre)
+        if not otro:
+            return nombre, None
+        if huella and self.huellas.get(otro) == huella:
+            self._avisar_una_vez(("mismo", nombre), f"⚠️ Un PC reportó como «{nombre}», pero es el mismo equipo que «{otro}»: conservo el nombre «{otro}». "
+                                                    "(El Armador de ese PC adopta el nombre guardado solo.)")
+            return otro, None
+        self._avisar_una_vez(("bloq", nombre), f"⛔ Rechacé a «{nombre}»: su ID ({id_texto(nombre)}) ya está registrado como «{otro}» y no es el mismo equipo. "
+                                               "Si es otro PC, revisa su número; si es el mismo, que en el Armador elija «Sí, soy yo».")
+        return nombre, otro
+
+    def mismo_equipo(self, registrado, huella) -> bool:
+        return bool(huella and registrado and self.huellas.get(registrado) == huella)
 
     def nombre_con_mismo_id(self, nombre):
         """Nombre ya registrado con el mismo ID que `nombre` pero escrito distinto (el último que reportó), o None.
@@ -889,7 +974,7 @@ class Central:
             contestar("No autorizado")
             return
         datos = str(cb.get("data") or "")
-        mp = re.fullmatch(r"pc:(d|x|s|y|n|xa):([0-9a-f]{6}|todos)", datos)
+        mp = re.fullmatch(r"pc:(d|x|s|y|n|xa|b):([0-9a-f]{6}|todos)", datos)
         if mp:
             self._boton_pc(chat, msg_id, mp.group(1), mp.group(2), contestar)
             return
@@ -912,6 +997,11 @@ class Central:
             self._enviar(chat, self._r_excel_todos(chat))
             return
         pc = next((p for p in self.pcs.values() if _id_pc(p.nombre) == ident), None)
+        if accion == "b":                                          # 🗑 Borrar: igual que /borrar NOMBRE (un PC sin reportar pide confirmación)
+            contestar("Borrando…" if pc else "Ese PC ya no está")
+            if pc:
+                self._enviar(chat, self._cmd_borrar(chat, pc.nombre))
+            return
         if accion in ("y", "n"):                                   # respuesta a «¿detener?»
             try:
                 self.api.quitar_botones(chat, msg_id)
@@ -1044,13 +1134,7 @@ class Central:
             self._guardar(forzar=True)
             return "🔓 Chat desvinculado. Ya no recibirás avisos." + ("" if chat not in self.chats_env else " (Sigue autorizado por la variable CHATS_AUTORIZADOS de Railway.)")
         if cmd == "olvidar":
-            for p in self._pcs_mencionados(n_arg):
-                with self.lock:
-                    self.pcs.pop(p.nombre, None); self._sucio = True
-                self._guardar(forzar=True)
-                return (f"🗑️ Quité el PC «{p.nombre}» de la lista. Sigue registrado: si vuelve a reportar aparece otra vez, sin aviso de PC nuevo. "
-                        "Para borrarlo del todo hay que borrarlo en la base de datos (ver el manual).")
-            return "Dime cuál: /olvidar Valle 1"
+            return self._cmd_olvidar(arg, n_arg)
         if cmd == "caso":
             c = numeros_caso(arg)
             return self._r_casos(chat, c) if c else "Escribe el número: /caso 499330"
@@ -1064,7 +1148,7 @@ class Central:
             return self._cmd_silencio(arg)
         if cmd in ("version", "versiones", "actualizacion", "actualizaciones"):
             return self._r_version()
-        if cmd == "borrar":
+        if cmd in ("borrar", "eliminar", "quitar"):
             return self._cmd_borrar(chat, arg)
         if cmd == "avisos":
             a = arg.lower().strip()
@@ -1177,6 +1261,7 @@ class Central:
         if est == "reposo":
             if pc.offline:
                 L.append("  💤 sin corrida · 🔌 apagado o cerrado" + (f" (último reporte hace {_fmt_hm(sin)})" if sin is not None else ""))
+                L.append(f"  🗑 /borrar {_codigo_pc(pc.nombre)}")
             else:
                 L.append("  💤 sin corrida" + (f" · reportó hace {_fmt_hm(sin)}" if sin is not None else ""))
             return L
@@ -1195,6 +1280,7 @@ class Central:
             L.append(f"  {conteo}  ·  se detuvo en el caso {s.get('caso_actual') or '?'}")
         else:                                                      # sin reportar
             L.append("  " + (f"hace {_fmt_hm(sin)} sin reportar" if sin is not None else "sin datos") + f"  ·  avisos: {pc.n_avisos_off} de {tope}")
+        if est in ("terminado", "sin_confirmar", "detenido", "sin_reportar"):
             L.append(f"  🗑 /borrar {_codigo_pc(pc.nombre)}")
         return L
 
@@ -1213,6 +1299,9 @@ class Central:
             if c:
                 cuentas.append(f"{icono} {c} {sing if c == 1 else plural}")
         cabecera = f"📊 Estado · {hora}\n{len(pcs)} PC · " + " · ".join(cuentas)
+        dup = self._aviso_ids_repetidos(pcs)
+        if dup:
+            cabecera += "\n\n" + dup
         linea, limite = "\n──────────────\n", 3500
         mensajes, actual, solo_resumen = [], cabecera, True
         for k, icono, titulo, _s, _p in GRUPOS:
@@ -1265,10 +1354,27 @@ class Central:
                 fila.append({"text": "📎 Excel", "callback_data": f"pc:x:{ident}"})
             if self._estado_pc(p) == "marcha":
                 fila.append({"text": "🛑 Detener", "callback_data": f"pc:s:{ident}"})
+            else:
+                fila.append({"text": "🗑 Borrar", "callback_data": f"pc:b:{ident}"})
             filas.append(fila)
         if sum(1 for p in pcs if self._con_resultados(p)) >= 2:
             filas.append([{"text": "📎 Excel de TODOS en uno", "callback_data": "pc:xa:todos"}])
         return filas or None
+
+    def _ids_repetidos(self, pcs=None):
+        """Grupos de PC visibles que comparten el mismo ID (SNET018 y SNET018 - PC VICTOR…): casi siempre es el mismo PC con el nombre escrito distinto."""
+        grupos = {}
+        for p in (pcs if pcs is not None else self._visibles()):
+            grupos.setdefault(id_de_pc(p.nombre), []).append(p.nombre)
+        return [sorted(v) for v in grupos.values() if len(v) > 1]
+
+    def _aviso_ids_repetidos(self, pcs=None) -> str:
+        g = self._ids_repetidos(pcs)
+        if not g:
+            return ""
+        txt = "\n".join("• " + "  ↔  ".join(f"«{n}»" for n in grupo) for grupo in g[:5])
+        return ("⚠️ Mismo ID repetido (casi seguro es el mismo PC con el nombre escrito distinto):\n" + txt +
+                "\nQuita el que sobra con /olvidar NOMBRE COMPLETO y corrige el nombre en el Armador.")
 
     def _buscar_pcs(self, arg):
         """PC visibles cuyo nombre o código coincide (una parte basta). Exacto primero."""
@@ -1318,7 +1424,7 @@ class Central:
                 L.append(f"⏳ Termina en ~{_fmt_hm(eta)}")
         if est == "sin_confirmar":
             L.append("El programa no mandó el aviso final, pero ya hizo todos los casos.")
-        if est == "sin_reportar":
+        if est != "marcha":
             L.append(f"🗑 /borrar {_codigo_pc(pc.nombre)}")
         return "\n".join(L)
 
@@ -1350,6 +1456,29 @@ class Central:
         if en_marcha:
             partes.append("No borré (están en marcha): " + ", ".join(en_marcha) + ".")
         return "\n".join(partes)
+
+    def _cmd_olvidar(self, arg, n_arg):
+        """Saca un PC de la lista (incluso uno oculto). Si el texto coincide con varios, no adivina: pide el nombre exacto."""
+        if not str(arg).strip():
+            return "Dime cuál: /olvidar SNET018 - PC VICTOR (el nombre completo, como sale en /pcs)."
+        todos = list(self.pcs.values())
+        q = _norm(arg).strip()
+        crudo = " ".join(str(arg).split()).lower()                 # nombre escrito tal cual (con guiones y espacios): distingue «SNET018 - X» de «SNET018 X»
+        cands = ([p for p in todos if " ".join(p.nombre.split()).lower() == crudo]
+                 or [p for p in todos if q == _norm(p.nombre)] or self._pcs_mencionados(n_arg))
+        if not cands:
+            return f"No encontré ningún PC que coincida con «{arg}». Escribe /pcs para ver los nombres."
+        if len(cands) > 1:
+            return (f"Hay {len(cands)} PC que coinciden con «{arg}»:\n" + "\n".join(f"• {p.nombre}" for p in cands)
+                    + "\nEscribe el nombre completo del que quieres quitar, ej.: /olvidar " + cands[0].nombre)
+        p = cands[0]
+        with self.lock:
+            self.pcs.pop(p.nombre, None); self._sucio = True
+        self._guardar(forzar=True)
+        sql = "DELETE FROM public.pcs_registrados WHERE pc = '" + p.nombre.replace("'", "''") + "';"
+        return (f"🗑️ Quité el PC «{p.nombre}» de la lista. Sigue registrado: si vuelve a reportar aparece otra vez, sin aviso de PC nuevo.\n\n"
+                "Para borrarlo del todo, en Neon → SQL Editor ejecuta:\n" + sql + "\n"
+                "(Si ese PC sigue con el Armador abierto, vuelve a registrarse: corrige antes su nombre en el Armador o ciérralo.)")
 
     def _cmd_borrar(self, chat, arg):
         vis = self._visibles()
@@ -1453,7 +1582,8 @@ class Central:
                 "/estado NOMBRE — detalle de un PC (parte del nombre o el código, ej. /estado SNET100)\n"
                 "/borrar — quita de la lista los PC terminados y los que completaron sin confirmar\n"
                 + auto +
-                "/borrar NOMBRE — quita solo ese PC (un PC en marcha nunca se borra)\n"
+                "/borrar NOMBRE — quita solo ese PC (un PC en marcha nunca se borra). También sirve /eliminar, y cada PC tiene su botón 🗑 Borrar\n"
+                "/olvidar NOMBRE COMPLETO — saca un PC de la lista y te da el comando para borrarlo de la base de datos\n"
                 "/excel todos — un solo Excel con los resultados de todos los PC\n"
                 "/silencio — horario de silencio de noche (solo avisos graves); /silencio 22 6 · /silencio off\n"
                 "/vinculados — qué chats reciben los avisos y si se conservan al actualizar\n"
@@ -1461,7 +1591,7 @@ class Central:
                 f"/avisos N — cuántos avisos se mandan por PC con problema antes del último (ahora: {tope})\n"
                 "/ayuda — este mensaje\n\n"
                 "También puedes escribirme con tus palabras (ej. «cómo van todos», «pásame el Excel de SNET018»).\n"
-                "Otros comandos: /pcs /errores /faltantes /pendientes /caso N /excel /log /detener /olvidar /avisos on|off")
+                "Otros comandos: /pcs /errores /faltantes /pendientes /caso N /excel /log /detener /avisos on|off")
 
     def _r_no_entendi(self):
         extra = "" if self.cfg.get("anthropic_api_key") else "\n(Si la central tiene una clave de IA, también respondo preguntas más abiertas.)"
@@ -1505,6 +1635,9 @@ class Central:
         l = [f"🖥️ {len(pcs)} PC registrado(s): {len(en_linea)} en línea ({len(marcha)} en marcha), {len(pcs) - len(en_linea)} sin reportar."]
         for p in pcs:
             l.append(self._linea_pc(p) + (f" · {self._estado_conexion(p)}" if not p.offline and p.last_seen is not None else "") + (f" · v{p.version}" if p.version else ""))
+        dup = self._aviso_ids_repetidos(pcs)
+        if dup:
+            l.append("\n" + dup)
         ausentes = sorted(n for n in self.registrados if n not in self.pcs)
         if ausentes:
             l.append("📋 Registrados que no están en la lista (no han reportado desde que se quitaron): " + ", ".join(_nombre_corto(n) for n in ausentes[:12]) + (" …" if len(ausentes) > 12 else ""))

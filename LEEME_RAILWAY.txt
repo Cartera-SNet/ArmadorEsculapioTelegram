@@ -148,9 +148,25 @@ MODO AHORRO (v2.3) — Railway Serverless
 - Los PC en reposo reportan cada REPOSO_MIN minutos (30). Hace falta el Armador 2.7 en los PC.
 - La central NO duerme mientras haya una corrida, un PC caído con aviso pendiente o un resumen de silencio por mandar.
 - Variables: AHORRO=0 (apagar el modo ahorro) · REPOSO_MIN=30 · REPOSO_TRAS_MIN=20 · AVISAR_ARRANQUE=0 · URL_PUBLICA
-- Comprobar: https://TU-CENTRAL/salud  ->  "version": "2.4", "modo_ahorro": true, "webhook": true
+- Comprobar: https://TU-CENTRAL/salud  ->  "version": "2.7", "modo_ahorro": true, "webhook": true
 
 ID DEL PC (v2.4)
 ----------------
 El ID es lo que va antes del nombre (SNET018 en «SNET018 - PC VICTOR»). Si alguien guarda en el Armador un nombre cuyo ID ya está registrado
 con otro nombre, el Armador pregunta «¿Eres tú?». Si un PC se conecta igual con un nombre distinto al mismo ID, la central avisa por Telegram.
+
+NOVEDADES v2.5
+--------------
+- /eliminar (igual que /borrar) y boton "Borrar" en /estado: quitan un PC con error, detenido o terminado antes de las 2 h.
+- /borrar sale en el menu de Telegram.
+- /estado y /pcs avisan cuando dos PC tienen el mismo ID (ej. SNET018 repetido).
+- /olvidar pide el nombre completo si hay varios parecidos y devuelve el DELETE para Neon:
+  DELETE FROM public.pcs_registrados WHERE pc = 'NOMBRE';
+
+NOVEDADES v2.7
+--------------
+- IMPORTANTE: el primer arranque borra TODOS los PC registrados y su historial de versiones (una sola vez; queda una marca en la base).
+  Cada PC se registra de nuevo al reportar y queda fijo. Solo se salvan los PC que estan corriendo en ese momento.
+- Desde el Armador 3.1 el ID del PC es unico. Mismo equipo con otro nombre (misma huella): se conserva el nombre guardado.
+  Otro equipo con el mismo ID: la central lo rechaza (409). Armador viejos: solo aviso.
+- Volver a empezar en el futuro: DELETE FROM public.pcs_registrados; DELETE FROM public.versiones_pc;

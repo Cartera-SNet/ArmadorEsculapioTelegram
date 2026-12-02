@@ -33,7 +33,7 @@ from flask import Flask, jsonify, request
 
 from central import Central, id_texto, nombre_pc_valido, sanear_snap
 
-VERSION = "2.4"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.7"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -191,7 +191,15 @@ def reportar():
         snap = sanear_snap(datos.get("snap"))
     except ValueError:
         return jsonify({"ok": False, "error": "snap inválido"}), 400
-    return jsonify(central.recibir_reporte(nombre, snap, str(datos.get("version") or ""), bool(datos.get("probar"))))
+    version, huella = str(datos.get("version") or ""), str(datos.get("huella") or "")[:40]
+    usar, otro = central.resolver_pc(nombre, version, huella)
+    if otro:                                                       # ID repetido (Armador 3.1 en adelante) y es otro equipo: no se registra
+        return jsonify({"ok": False, "conflicto": True, "registrado": otro,
+                        "error": f"El ID {id_texto(nombre)} ya está registrado como «{otro}»."}), 409
+    resp = central.recibir_reporte(usar, snap, version, bool(datos.get("probar")), huella)
+    if usar != nombre:                                             # mismo equipo con otro nombre: el Armador adopta el nombre guardado
+        resp = dict(resp, nombre_oficial=usar)
+    return jsonify(resp)
 
 @app.route("/api/nombre", methods=["POST"])
 def nombre_pc():
@@ -200,7 +208,9 @@ def nombre_pc():
     if err:
         return err
     _datos, nombre = ok
-    return jsonify({"ok": True, "id": id_texto(nombre), "registrado": central.nombre_con_mismo_id(nombre)})
+    registrado = central.nombre_con_mismo_id(nombre)
+    return jsonify({"ok": True, "id": id_texto(nombre), "registrado": registrado,
+                    "mismo_pc": central.mismo_equipo(registrado, str(_datos.get("huella") or "")[:40])})
 
 @app.route("/api/resultado", methods=["POST"])
 def resultado():

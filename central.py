@@ -206,10 +206,13 @@ class Central:
         self._t_inicio, self._arranque_avisado = ahora(), False
         self._sucio, self._t_guardado = False, 0.0
         self.almacen, self._bd_ok, self._t_reintento_bd = None, True, 0.0
+        self.registrados, self._reg_sync, self._reg_nuevos = {}, set(), set()    # PC registrados (solo se borran a mano en la base)
+        self._t_sync_reg, self._sync_reg_activo = 0.0, False
         if self.cfg.get("database_url"):
             from almacen import AlmacenPg
             self.almacen = AlmacenPg(self.cfg["database_url"], self.log)
         self._cargar()
+        self._cargar_registro(primera=True)
 
     # ── persistencia (base de datos Neon si hay DATABASE_URL; si no, Volume; si no, solo en memoria) ──
     def _ruta_datos(self):
@@ -282,7 +285,64 @@ class Central:
             if pc.snap is not None and isinstance(v.get("av"), dict):
                 pc.av = self._av_desde_disco(pc.snap, v["av"], ahora)
             self.pcs[nombre] = pc
+        self.registrados.update({str(k): (_flt(v) or 0.0) for k, v in (d.get("registrados") or {}).items()})
         self.n_recuperados = len(self.pcs)
+
+    def _cargar_registro(self, primera=False):
+        """Lee la tabla pcs_registrados (base de datos) y la aplica. Sin base de datos, todo PC recuperado cuenta como registrado."""
+        if not self.almacen:
+            for n in self.pcs:
+                self.registrados.setdefault(n, self.ahora())
+            return
+        ok, regs = self.almacen.leer_registrados()
+        if ok:
+            self._aplicar_registro(regs, primera)
+            self.n_recuperados = len(self.pcs)
+
+    def _aplicar_registro(self, regs, primera=False):
+        """La tabla manda. Un PC que se borró con un script desaparece de la lista (salvo que siga reportando: entonces
+        se vuelve a registrar solo). Si la tabla está vacía en el primer arranque (venías de la 2.1) todo queda registrado."""
+        ahora = self.ahora()
+        with self.lock:
+            if not regs and primera:
+                for n in self.pcs:
+                    self.registrados.setdefault(n, ahora)
+                    self._reg_nuevos.add(n)
+            else:
+                for n in list(self.pcs):
+                    if n in regs:
+                        continue
+                    p = self.pcs[n]
+                    if n in self._reg_nuevos or (p.last_seen is not None and ahora - p.last_seen < 600):
+                        self._reg_nuevos.add(n)
+                        self.registrados.setdefault(n, ahora)
+                    else:
+                        self.pcs.pop(n, None)
+                        self._sucio = True
+                for n in list(self.registrados):
+                    if n not in regs and n not in self._reg_nuevos:
+                        self.registrados.pop(n, None)
+            for n in regs:
+                self.registrados.setdefault(n, ahora)
+            self._reg_nuevos -= set(regs)
+            self._reg_sync = set(regs)
+
+    def _sincronizar_registro(self):
+        """Cada minuto, en segundo plano: si borraste un PC de la tabla con un script, el bot lo quita de su lista."""
+        if not self.almacen or not self._bd_ok or self._sync_reg_activo or self.ahora() - self._t_sync_reg < 60:
+            return
+        self._t_sync_reg, self._sync_reg_activo = self.ahora(), True
+
+        def trabajo():
+            try:
+                ok, regs = self.almacen.leer_registrados()
+                if ok:
+                    self._aplicar_registro(regs)
+            except Exception as e:
+                self.log(f"No pude revisar el registro de PC: {e}", "warn")
+            finally:
+                self._sync_reg_activo = False
+        threading.Thread(target=trabajo, daemon=True).start()
 
     def _av_desde_disco(self, snap, guardado, ahora):
         """Línea base de avisos recuperada del disco. Los relojes (sin avance, mismo caso) arrancan de cero: lo que duró el
@@ -322,6 +382,8 @@ class Central:
                 return
             self._t_reintento_bd = self.ahora()
             self._cargar(fusionar=True)
+            if self._bd_ok:
+                self._cargar_registro()
             if not self._bd_ok:
                 return
         try:
@@ -331,6 +393,7 @@ class Central:
                 d = {"chats": sorted(self.chats_dato),
                      "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off", "silencio_desde", "silencio_hasta")}},
                      "retenidos": self.retenidos[-MAX_RETENIDOS:],
+                     "registrados": self.registrados,
                      "version_armador": {k: self.ver[k] for k in ("avisada", "n_rec", "t_aviso")},
                      "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p), "avisar_offline": p.avisar_offline,
                                  "snap": p.snap, "av": p.av, "oculto": p.oculto, "oculto_firma": p.oculto_firma, "fin_visto": p.fin_visto,
@@ -338,11 +401,14 @@ class Central:
                              for n, p in self.pcs.items()}}
                 texto = json.dumps(d, ensure_ascii=False, separators=(",", ":"))   # se arma dentro del lock: el estado no cambia a medias
                 versiones = [(n, p.version, p.last_seen) for n, p in self.pcs.items() if p.version]
+                ahora_g = self.ahora()
+                registro = [(n, p.version, p.last_seen) for n, p in self.pcs.items()
+                            if n in self._reg_nuevos or (p.last_seen is not None and ahora_g - p.last_seen < 600)]
             if self.almacen:
                 if forzar:
-                    self.almacen.escribir_ya(texto, versiones)
+                    self.almacen.escribir_ya(texto, versiones, registro)
                 else:
-                    self.almacen.encolar(texto, versiones)
+                    self.almacen.encolar(texto, versiones, registro)
             else:
                 tmp = Path(str(ruta) + ".tmp")
                 tmp.write_text(texto, encoding="utf-8")
@@ -555,6 +621,9 @@ class Central:
             pc = self.pcs.get(nombre)
             if pc is None:
                 pc = self.pcs[nombre] = Pc(nombre)
+            if nombre not in self.registrados:                       # solo es «nuevo» la primera vez que se registra; no cuando vuelve tras un /olvidar
+                self.registrados[nombre] = ahora
+                self._reg_nuevos.add(nombre)
                 self.notificar(f"🆕 Se conectó un PC nuevo: {nombre}.") if self.chats() else None
             volvio = pc.offline
             pc.snap, pc.last_seen, pc.version = snap, ahora, _txt(version, 20)
@@ -828,7 +897,8 @@ class Central:
                 with self.lock:
                     self.pcs.pop(p.nombre, None); self._sucio = True
                 self._guardar(forzar=True)
-                return f"🗑️ Olvidé el PC «{p.nombre}» (volverá a aparecer si reporta de nuevo)."
+                return (f"🗑️ Quité el PC «{p.nombre}» de la lista. Sigue registrado: si vuelve a reportar aparece otra vez, sin aviso de PC nuevo. "
+                        "Para borrarlo del todo hay que borrarlo en la base de datos (ver el manual).")
             return "Dime cuál: /olvidar Valle 1"
         if cmd == "caso":
             c = numeros_caso(arg)
@@ -1284,6 +1354,9 @@ class Central:
         l = [f"🖥️ {len(pcs)} PC registrado(s): {len(en_linea)} en línea ({len(marcha)} en marcha), {len(pcs) - len(en_linea)} sin reportar."]
         for p in pcs:
             l.append(self._linea_pc(p) + (f" · {self._estado_conexion(p)}" if not p.offline and p.last_seen is not None else "") + (f" · v{p.version}" if p.version else ""))
+        ausentes = sorted(n for n in self.registrados if n not in self.pcs)
+        if ausentes:
+            l.append("📋 Registrados que no están en la lista (no han reportado desde que se quitaron): " + ", ".join(_nombre_corto(n) for n in ausentes[:12]) + (" …" if len(ausentes) > 12 else ""))
         return "\n".join(l)
 
     def _intencion(self, chat, k, targets, explicit):
@@ -1525,6 +1598,7 @@ class Central:
             self.notificar("💓 Resumen de los PC en marcha:\n" + "\n".join(self._linea_pc(p) for p in self._orden_pcs(marcha)))
         self._vigilar_version(ahora)
         self._vaciar_retenidos()
+        self._sincronizar_registro()
 
     # ── versión nueva del Armador (GitHub Releases) ───────────
     def _traer_release_http(self):

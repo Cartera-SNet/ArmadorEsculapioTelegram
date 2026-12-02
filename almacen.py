@@ -33,6 +33,9 @@ class AlmacenPg:
                           pc TEXT NOT NULL, version TEXT NOT NULL,
                           primera_vez TIMESTAMPTZ NOT NULL DEFAULT now(), ultima_vez TIMESTAMPTZ NOT NULL DEFAULT now(),
                           PRIMARY KEY (pc, version))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS pcs_registrados (
+                          pc TEXT PRIMARY KEY, primera_vez TIMESTAMPTZ NOT NULL DEFAULT now(),
+                          ultima_vez TIMESTAMPTZ NOT NULL DEFAULT now(), version TEXT NOT NULL DEFAULT '')""")
         self.listo = True
 
     def _con_reintentos(self, fn, intentos=3):
@@ -59,29 +62,41 @@ class AlmacenPg:
             return fila[0] if fila else None
         return self._con_reintentos(f)
 
-    # ── escritura ──
-    def _escribir(self, texto, versiones):
+    def leer_registrados(self):
+        """(ok, {pc: version}) con los PC de la tabla pcs_registrados. Solo se borran a mano, con un script en la base."""
         def f(con):
-            con.execute("""INSERT INTO estado_central (clave, valor, actualizado) VALUES ('central', %s, now())
-                           ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor, actualizado = now()""", (texto,))
-            for pc, ver, ts in versiones:
-                con.execute("""INSERT INTO versiones_pc (pc, version, ultima_vez) VALUES (%s, %s, to_timestamp(%s))
-                               ON CONFLICT (pc, version) DO UPDATE SET ultima_vez = GREATEST(versiones_pc.ultima_vez, EXCLUDED.ultima_vez)""",
-                            (pc, ver, ts or time.time()))
+            return {pc: ver for pc, ver in con.execute("SELECT pc, version FROM pcs_registrados")}
+        return self._con_reintentos(f)
+
+    # ── escritura ──
+    def _escribir(self, texto, versiones, registro=()):
+        def f(con):
+            with con.transaction():                  # el estado y el registro de PC se guardan juntos o no se guarda nada
+                con.execute("""INSERT INTO estado_central (clave, valor, actualizado) VALUES ('central', %s, now())
+                               ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor, actualizado = now()""", (texto,))
+                for pc, ver, ts in versiones:
+                    con.execute("""INSERT INTO versiones_pc (pc, version, ultima_vez) VALUES (%s, %s, to_timestamp(%s))
+                                   ON CONFLICT (pc, version) DO UPDATE SET ultima_vez = GREATEST(versiones_pc.ultima_vez, EXCLUDED.ultima_vez)""",
+                                (pc, ver, ts or time.time()))
+                for pc, ver, ts in registro:
+                    con.execute("""INSERT INTO pcs_registrados (pc, version, ultima_vez) VALUES (%s, %s, to_timestamp(%s))
+                                   ON CONFLICT (pc) DO UPDATE SET ultima_vez = GREATEST(pcs_registrados.ultima_vez, EXCLUDED.ultima_vez),
+                                       version = CASE WHEN EXCLUDED.version <> '' THEN EXCLUDED.version ELSE pcs_registrados.version END""",
+                                (pc, ver or "", ts or time.time()))
         with self._mutex:
             ok, _ = self._con_reintentos(f, intentos=2)
         if not ok:
             self.log(f"No se pudo guardar en la base de datos: {self.ultimo_error}", "warn")
         return ok
 
-    def escribir_ya(self, texto, versiones):
+    def escribir_ya(self, texto, versiones, registro=()):
         """Guarda en este mismo momento (se usa al apagar la central o tras /vincular, /borrar…)."""
-        return self._escribir(texto, versiones)
+        return self._escribir(texto, versiones, registro)
 
-    def encolar(self, texto, versiones):
+    def encolar(self, texto, versiones, registro=()):
         """Guarda en segundo plano para no frenar los avisos si la red está lenta."""
         with self._cv:
-            self._pend = (texto, versiones)
+            self._pend = (texto, versiones, registro)
             if self._hilo is None or not self._hilo.is_alive():
                 self._hilo = threading.Thread(target=self._bucle, daemon=True)
                 self._hilo.start()
@@ -94,6 +109,6 @@ class AlmacenPg:
                     self._cv.wait(timeout=30)
                     if self._pend is None:
                         return                  # nada que hacer: el hilo termina y se crea otro cuando haga falta
-                texto, versiones = self._pend
+                texto, versiones, registro = self._pend
                 self._pend = None
-            self._escribir(texto, versiones)
+            self._escribir(texto, versiones, registro)

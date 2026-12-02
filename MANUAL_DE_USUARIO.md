@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.1)
+# Manual de usuario — Central de Armador de Casos (versión 2.2)
 
 ## Qué es
 
@@ -6,7 +6,7 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.1) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.2) en Railway
 
 0. **ANTES del push (una sola vez): conecta la base de datos Neon.** En Railway → tu servicio del bot → **Variables** → **New Variable**:
    nombre `DATABASE_URL`, valor = la dirección de conexión de Neon (la que empieza con `postgresql://…`; en Neon: *Connect* → copiar). Guarda.
@@ -15,11 +15,11 @@ preguntas sirven solo si quieres consultar algo.
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.1: guarda todo en la base de datos Neon"
+   git commit -m "Central 2.2: registro permanente de PC en la base de datos"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.1"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.2"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -58,6 +58,24 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 2.2
+
+- **PC registrados de forma permanente.** Cada PC que reporta por primera vez queda anotado en la tabla `pcs_registrados` de Neon (nombre,
+  primera vez, última vez, versión del Armador). **Ya no se borra con nada del bot**: ni con un push, ni con `/olvidar`, ni con `/borrar`,
+  ni porque pasen las 2 h de un PC terminado. Esos comandos solo lo quitan de la lista de `/estado`; sigue registrado.
+- **El aviso «🆕 Se conectó un PC nuevo» sale una sola vez por PC**, la primera vez que se registra. Si lo quitas de la lista y vuelve a
+  reportar, aparece otra vez sin ese aviso.
+- **`/pcs`** ahora también lista al final los PC registrados que no están en la lista en ese momento.
+- **Para borrar un PC del todo** hay que hacerlo en la base (Neon → *SQL Editor*):
+  ```sql
+  DELETE FROM pcs_registrados WHERE pc = 'SNET018 - PC VICTOR';
+  ```
+  El bot lo nota en un minuto y lo saca de su lista. Si ese PC **sigue reportando** (el Armador abierto), el bot lo vuelve a registrar solo;
+  para borrarlo de verdad, cierra antes el Armador en ese PC. Para ver los registrados: `SELECT * FROM pcs_registrados ORDER BY pc;`
+  El historial de versiones (`versiones_pc`) no se toca; si también quieres borrarlo: `DELETE FROM versiones_pc WHERE pc = '…';`
+- **Si vienes de la 2.1**, al arrancar la 2.2 todos los PC que ya estaban quedan registrados automáticamente.
+- **El nombre de cada PC** se sigue escribiendo una vez en el Armador de ese PC (se guarda junto al `.exe`); eso no depende del bot.
 
 ## Novedades de la versión 2.1
 

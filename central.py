@@ -55,6 +55,8 @@ def sanear_snap(s) -> dict:
         "running": bool(s.get("running")), "stopping": bool(s.get("stopping")), "finished": bool(s.get("finished")),
         "total": _ent(s.get("total")), "ok": _ent(s.get("ok")), "err": _ent(s.get("err")),
         "inicio_ts": _flt(s.get("inicio_ts")), "fin_ts": _flt(s.get("fin_ts")),
+        "eta_seg": (_flt(s.get("eta_seg")) if (_flt(s.get("eta_seg")) or 0) >= 0 else None),       # Armador 3.8 en adelante: cuánto falta, con su propio ritmo
+        "repetidos": _ent(s.get("repetidos")),
         "caso_actual": _txt(s.get("caso_actual"), 12) or None,
         "indice_actual": _ent(s.get("indice_actual"), None) if s.get("indice_actual") is not None else None,
         "lista": [_txt(c, 12) for c in lista("lista", 20000)],

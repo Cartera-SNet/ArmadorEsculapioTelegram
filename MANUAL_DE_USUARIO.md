@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.9)
+# Manual de usuario — Central de Armador de Casos (versión 2.10)
 
 ## Qué es
 
@@ -6,9 +6,12 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.9) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.10) en Railway
 
-**Qué cambia en 2.9:**
+**Qué cambia en 2.10 (cambio chico):** el «⏳ Termina en ~…» de `/estado` y de los avisos ahora usa el **tiempo restante preciso del Armador 3.8** (con su ritmo real, sin contar los casos que ya venían terminados ni las pausas). Un número de caso **repetido** en el archivo ya no se cuenta dos veces en «quedan ~N casos». Con un Armador anterior a 3.8 todo sigue como antes. Ver «Novedades de la versión 2.10».
+**Orden: primero el bot (git push), después el release del Armador 3.8.**
+
+**Qué trajo la 2.9:**
 - 📥 **Control de descargas:** la central anota **cada descarga** de cada PC en una tabla nueva de Neon (`descargas`; se crea sola, no hay que correr SQL) y el comando **`/cantidad`** (alias `/consulta`) muestra cuántas hizo cada PC/usuario.
 - 🏥 **IPS en Telegram:** `/estado`, `/pcs` y los avisos de avance muestran la empresa (código + nombre) que se está procesando.
 - 🔒 **El ID del PC (SNET001…) no se puede cambiar:** solo el nombre que va después. Ver «Novedades de la versión 2.9».
@@ -32,7 +35,7 @@ B. **Revisa el interruptor en Railway:** tu servicio del bot → **Settings** �
    Railway solo aplica ese cambio cuando el servicio se vuelve a publicar: el `git push` del paso 2 ya lo hace.
 C. **Actualiza el Armador a la 3.3 en cada PC** (se actualiza solo cuando publicas el release; ver LEEME del Armador). **Sin la 2.7 o más, los PC en reposo
    siguen reportando cada 15 segundos y la central nunca duerme.** Con una central 2.3 y PC viejos, todo funciona igual que antes, solo que sin dormir.
-D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.9"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
+D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.10"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
    «🟢 La central arrancó» en Telegram: te dice por qué (por ejemplo, que no encontró la dirección pública). Para apagar todo el modo ahorro: variable `AHORRO=0` en Railway.
 E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormida, la primera respuesta puede tardar unos segundos (se está despertando); Telegram reintenta solo.
 
@@ -43,11 +46,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.9: /cantidad, descargas por PC, IPS en Telegram, ID fijo"
+   git commit -m "Central 2.10: tiempo restante preciso en Telegram"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.9"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.10"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -86,6 +89,13 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 2.10 — tiempo restante preciso
+
+- El Armador **3.8** calcula cuánto falta con el ritmo real de la corrida (el tiempo entre un caso terminado y el siguiente), sin contar los casos que ya venían terminados al retomar ni las esperas por pantalla bloqueada. Usa los últimos 10 casos y espera a tener 3 antes de dar un número.
+- La central **usa ese número** en `/estado`, `/estado NOMBRE`, `/eta` y los avisos de avance («⏳ Termina en ~…» / «quedan ~N casos ≈ … (termina ~HH:MM)»). Mientras el Armador todavía está «calculando» (menos de 3 casos), la central usa su cálculo de siempre.
+- Con un Armador anterior a 3.8 no cambia nada.
+- Si el archivo trae números de caso **repetidos**, «quedan ~N casos» ya no los cuenta dos veces.
 
 ## Novedades de la versión 2.9 — control de descargas, `/cantidad`, IPS e ID fijo
 

@@ -177,6 +177,12 @@ NOVEDADES v2.8
   ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
 - Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
 
+NOVEDADES v2.10
+---------------
+- El "Termina en ~..." de /estado, /eta y los avisos usa el tiempo restante preciso del Armador 3.8 (ritmo real, sin los casos ya terminados ni
+  las pausas). Con un Armador anterior no cambia nada. Los numeros de caso repetidos en el archivo ya no se cuentan dos veces.
+- PUBLICAR: git add -A / git commit -m "Central 2.10: tiempo restante preciso" / git push; comprobar /salud con "version": "2.10".
+
 NOVEDADES v2.9
 --------------
 - Control de descargas: tabla nueva "descargas" en Neon (se crea sola). Cada descarga terminada de cada PC queda anotada (PC, caso, IPS, hora).

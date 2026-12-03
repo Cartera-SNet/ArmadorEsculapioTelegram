@@ -333,13 +333,16 @@ class Formateador:
         lista = snap.get("lista") or []
         hechos = set(snap.get("completadas") or []) | {e["caso"] for e in snap.get("errores", [])}
         if lista:
-            pend = [c for c in lista if c not in hechos and c != snap.get("caso_actual")]
+            pend = [c for c in dict.fromkeys(lista) if c not in hechos and c != snap.get("caso_actual")]      # un número repetido en el archivo cuenta una vez
         else:
             pend = []
         restantes = len(pend) + (1 if snap.get("running") and snap.get("caso_actual") else 0) if lista else max(total - ok - err, 0)
         tiempos = [t for t in (_parse_tiempo(e.get("tiempo")) for e in snap.get("exitosos", [])) if t][-20:]
         prom = sum(tiempos) / len(tiempos) if tiempos else None
         eta = prom * restantes if prom and snap.get("running") else None
+        eta_arm = snap.get("eta_seg")
+        if snap.get("running") and isinstance(eta_arm, (int, float)) and eta_arm >= 0:
+            eta = eta_arm            # Armador 3.8 en adelante: el PC calcula lo que falta con su ritmo real (sin los casos ya terminados ni las pausas)
         procesados = ok + err
         pct = int(round(100 * (procesados / total))) if total else 0
         inicio = snap.get("inicio_ts")

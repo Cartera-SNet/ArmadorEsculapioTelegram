@@ -31,9 +31,9 @@ import zlib
 
 from flask import Flask, jsonify, request
 
-from central import Central, id_texto, nombre_pc_valido, sanear_snap
+from central import Central, id_de_pc, id_texto, nombre_pc_valido, sanear_snap
 
-VERSION = "2.7"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.9"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -192,14 +192,42 @@ def reportar():
     except ValueError:
         return jsonify({"ok": False, "error": "snap inválido"}), 400
     version, huella = str(datos.get("version") or ""), str(datos.get("huella") or "")[:40]
-    usar, otro = central.resolver_pc(nombre, version, huella)
+    huella2 = str(datos.get("huella2") or "")[:40]
+    usar, otro = central.resolver_pc(nombre, version, huella, huella2)
+    if otro and otro.startswith("ID:"):                            # ese equipo ya tiene su ID y no se puede cambiar
+        propio = otro[3:]
+        return jsonify({"ok": False, "conflicto": True, "id_propio": propio,
+                        "error": f"Este equipo ya está registrado como «{propio}»: su ID ({id_texto(propio)}) no se puede cambiar."}), 409
     if otro:                                                       # ID repetido (Armador 3.1 en adelante) y es otro equipo: no se registra
         return jsonify({"ok": False, "conflicto": True, "registrado": otro,
                         "error": f"El ID {id_texto(nombre)} ya está registrado como «{otro}»."}), 409
-    resp = central.recibir_reporte(usar, snap, version, bool(datos.get("probar")), huella)
+    resp = central.recibir_reporte(usar, snap, version, bool(datos.get("probar")), huella, huella2)
     if usar != nombre:                                             # mismo equipo con otro nombre: el Armador adopta el nombre guardado
         resp = dict(resp, nombre_oficial=usar)
     return jsonify(resp)
+
+@app.route("/api/renombrar", methods=["POST"])
+def api_renombrar():
+    """El Armador, al pulsar «Conectar» con un nombre nuevo para un PC que ya estaba registrado (mismo ID), pide que la central cambie
+    el nombre registrado por el que escribió el usuario en ese PC."""
+    ok, err = _autenticar()
+    if err:
+        return err
+    datos, nuevo = ok
+    desde = " ".join(str(datos.get("desde") or "").split())[:60]
+    if not desde:
+        return jsonify({"ok": False, "error": "falta el nombre registrado"}), 400
+    if id_de_pc(nuevo) != id_de_pc(desde):
+        return jsonify({"ok": False, "error": "el ID debe ser el mismo"}), 400
+    if nuevo == desde:
+        return jsonify({"ok": True, "cambiado": False})
+    huella = str(datos.get("huella") or "")[:40]
+    mismo = central.mismo_equipo(desde, huella)
+    ok, err = central.renombrar_pc(desde, nuevo, alias=False)
+    if not ok:
+        return jsonify({"ok": False, "error": err}), 409
+    central.avisar_renombrado(desde, nuevo, mismo)
+    return jsonify({"ok": True, "cambiado": True, "mismo_equipo": mismo})
 
 @app.route("/api/nombre", methods=["POST"])
 def nombre_pc():
@@ -209,8 +237,9 @@ def nombre_pc():
         return err
     _datos, nombre = ok
     registrado = central.nombre_con_mismo_id(nombre)
+    propio = central.id_propio(nombre, str(_datos.get("huella2") or "")[:40])      # ¿este equipo ya tiene registrado OTRO ID? (el ID no se cambia)
     return jsonify({"ok": True, "id": id_texto(nombre), "registrado": registrado,
-                    "mismo_pc": central.mismo_equipo(registrado, str(_datos.get("huella") or "")[:40])})
+                    "mismo_pc": central.mismo_equipo(registrado, str(_datos.get("huella") or "")[:40]), "id_propio": propio})
 
 @app.route("/api/resultado", methods=["POST"])
 def resultado():

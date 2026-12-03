@@ -148,7 +148,7 @@ MODO AHORRO (v2.3) — Railway Serverless
 - Los PC en reposo reportan cada REPOSO_MIN minutos (30). Hace falta el Armador 2.7 en los PC.
 - La central NO duerme mientras haya una corrida, un PC caído con aviso pendiente o un resumen de silencio por mandar.
 - Variables: AHORRO=0 (apagar el modo ahorro) · REPOSO_MIN=30 · REPOSO_TRAS_MIN=20 · AVISAR_ARRANQUE=0 · URL_PUBLICA
-- Comprobar: https://TU-CENTRAL/salud  ->  "version": "2.7", "modo_ahorro": true, "webhook": true
+- Comprobar: https://TU-CENTRAL/salud  ->  "version": "2.8", "modo_ahorro": true, "webhook": true
 
 ID DEL PC (v2.4)
 ----------------
@@ -170,3 +170,18 @@ NOVEDADES v2.7
 - Desde el Armador 3.1 el ID del PC es unico. Mismo equipo con otro nombre (misma huella): se conserva el nombre guardado.
   Otro equipo con el mismo ID: la central lo rechaza (409). Armador viejos: solo aviso.
 - Volver a empezar en el futuro: DELETE FROM public.pcs_registrados; DELETE FROM public.versiones_pc;
+
+NOVEDADES v2.8
+--------------
+- /renombrar CODIGO NOMBRE NUEVO  (ej.: /renombrar SNET107 SNET107 - Victor): cambia como se ve y se registra un PC sin tocar el ejecutable
+  ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
+- Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
+
+NOVEDADES v2.9
+--------------
+- Control de descargas: tabla nueva "descargas" en Neon (se crea sola). Cada descarga terminada de cada PC queda anotada (PC, caso, IPS, hora).
+  Comando /cantidad (alias /consulta): hoy | ayer | semana | mes | total | AAAA-MM-DD | ips | un PC (ej. /cantidad mes SNET001).
+  El conteo sigue al nombre del PC y pasa al nombre nuevo si se renombra. No hay historico antes de esta version.
+- La IPS (codigo + nombre) que se procesa sale en /estado, /pcs y en los avisos de avance (requiere Armador 3.3).
+- El ID del PC no se puede cambiar (solo el nombre que va despues): el Armador 3.3 lo rechaza y la central tambien (409).
+- PUBLICAR: git add -A / git commit -m "Central 2.9: /cantidad, descargas, IPS, ID fijo" / git push; comprobar /salud con "version": "2.9".

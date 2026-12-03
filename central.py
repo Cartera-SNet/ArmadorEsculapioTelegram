@@ -60,7 +60,13 @@ def sanear_snap(s) -> dict:
         "lista": [_txt(c, 12) for c in lista("lista", 20000)],
         "completadas": [_txt(c, 12) for c in lista("completadas", 20000)],
         "exitosos": [{"caso": _txt(e.get("caso"), 12), "tiempo": _txt(e.get("tiempo"), 12), "detalle": _txt(e.get("detalle"), 120)} for e in dicts("exitosos", 5000)],
-        "errores": [{"caso": _txt(e.get("caso"), 12), "motivo": _limpiar_rutas(_txt(e.get("motivo"), 300))} for e in dicts("errores", 2000)],
+        "errores": [{"caso": _txt(e.get("caso"), 12), "motivo": _limpiar_rutas(_txt(e.get("motivo"), 300)),
+                     "codigo": _txt(e.get("codigo"), 12), "ips": _txt(e.get("nombre"), 80)} for e in dicts("errores", 2000)],
+        "descargas": [{"caso": _txt(e.get("caso"), 12), "codigo": _txt(e.get("codigo"), 12), "ips": _txt(e.get("nombre"), 80), "ts": _flt(e.get("ts"))}
+                      for e in dicts("descargas", 300) if _flt(e.get("ts"))],
+        "tiene_descargas": isinstance(s.get("descargas"), list),          # Armador 3.3 en adelante: cuenta cada descarga terminada
+        "ips_actual": ({"codigo": _txt(s["ips_actual"].get("codigo"), 12), "nombre": _txt(s["ips_actual"].get("nombre"), 80)}
+                       if isinstance(s.get("ips_actual"), dict) and (s["ips_actual"].get("codigo") or s["ips_actual"].get("nombre")) else None),
         "advertencias": [{"caso": _txt(e.get("caso"), 12), "detalle": _limpiar_rutas(_txt(e.get("detalle"), 300))} for e in dicts("advertencias", 2000)],
         "faltantes": [{"caso": _txt(e.get("caso"), 12), "falta": _txt(e.get("falta"), 160)} for e in dicts("faltantes", 5000)],
         "logs": [{"ts": _txt(e.get("ts"), 8), "msg": _limpiar_rutas(_txt(e.get("msg"), 300)), "level": _txt(e.get("level"), 8)} for e in dicts("logs", 120)],
@@ -125,6 +131,16 @@ def _id_pc(nombre) -> str:
     """Identificador corto y estable de un PC para los botones (sirve aunque la central se reinicie)."""
     return hashlib.md5(str(nombre).encode("utf-8")).hexdigest()[:6]
 
+MIN_VERSION_ID_FIJO = (3, 3, 0, 0)           # desde esta versión del Armador el ID de un PC no se puede cambiar (la central lo comprueba)
+MAX_DESCARGAS_MEM = 20000                    # sin base de datos, cuántas descargas se guardan en el archivo de la central
+
+def _txt_ips(ia) -> str:
+    """«CMVS · Centro Medico y Rehabilitacion Valle Salud S.A.S» (o solo el código) de un diccionario {codigo, nombre}; '' si no hay."""
+    if not isinstance(ia, dict):
+        return ""
+    cod, nom = str(ia.get("codigo") or "").strip(), str(ia.get("nombre") or ia.get("ips") or "").strip()
+    return f"{cod} · {nom}" if cod and nom else (cod or nom)
+
 BASE_REGISTRO = "3.1"                  # el registro de PC empieza de cero una sola vez en esta base (ver _reiniciar_registro)
 MIN_VERSION_ID_UNICO = (3, 1, 0, 0)          # desde esta versión del Armador, el ID de un PC no se puede repetir
 
@@ -188,6 +204,7 @@ class Pc:
         self.fin_visto = None           # cuándo vimos por primera vez que terminó (si el PC no manda su hora de fin)
         self.inicio_visto = None        # cuándo vimos arrancar la corrida (si el PC no manda su hora de inicio)
         self.t_marcha = None            # última vez que se vio una corrida en marcha (no se guarda): decide cuánto tardar en pedir el siguiente reporte
+        self.vistas = set()             # descargas/errores de este PC que ya se registraron (no se cuentan dos veces)
         self.cmds = []                  # órdenes por entregar
         self.enviados = {}              # id → orden entregada, esperando resultado
 
@@ -228,7 +245,12 @@ class Central:
         self._t_inicio, self._arranque_avisado = ahora(), False
         self._sucio, self._t_guardado = False, 0.0
         self.almacen, self._bd_ok, self._t_reintento_bd = None, True, 0.0
-        self.huellas, self._base_registro, self._nota_reinicio, self._avisados_id = {}, "", "", {}   # huella del equipo de cada PC registrado
+        self.huellas, self._base_registro, self._nota_reinicio, self._avisados_id = {}, "", "", {}
+        self.huellas2 = {}                                         # nombre → huella fina del equipo (código de Windows + nombre + tarjeta de red): ata el ID a su PC
+        self.descargas_mem = []                                    # (pc, caso, codigo, ips, resultado, ts): solo se usa SIN base de datos
+        self._desc_claves, self._desc_pend, self._desc_hilo = set(), [], None
+        self._desc_lock = threading.Lock()
+        self.alias = {}                                            # nombre viejo → nombre nuevo (/renombrar): el PC sigue mandando el viejo y se muestra el nuevo   # huella del equipo de cada PC registrado
         self.registrados, self._reg_sync, self._reg_nuevos = {}, set(), set()    # PC registrados (solo se borran a mano en la base)
         self._t_sync_reg, self._sync_reg_activo = 0.0, False
         if self.cfg.get("database_url"):
@@ -312,7 +334,20 @@ class Central:
             self.pcs[nombre] = pc
         self.registrados.update({str(k): (_flt(v) or 0.0) for k, v in (d.get("registrados") or {}).items()})
         self.huellas.update({str(k): _txt(v, 40) for k, v in (d.get("huellas") or {}).items() if _txt(v, 40)})
+        self.huellas2.update({str(k): _txt(v, 40) for k, v in (d.get("huellas2") or {}).items() if _txt(v, 40)})
+        if not self.almacen:                                       # sin base de datos las descargas viajan en el archivo de la central
+            for r in (d.get("descargas") or []):
+                try:
+                    pc_, caso, cod, ips, res, ts = r
+                    fila = (_txt(pc_, 60), _txt(caso, 12), _txt(cod, 12), _txt(ips, 80), "error" if res == "error" else "ok", float(ts))
+                except (TypeError, ValueError):
+                    continue
+                clave = (fila[0], fila[1], fila[5], fila[4])
+                if clave not in self._desc_claves:
+                    self._desc_claves.add(clave); self.descargas_mem.append(fila)
+            self.descargas_mem = self.descargas_mem[-MAX_DESCARGAS_MEM:]
         self._base_registro = _txt(d.get("base_registro"), 10)
+        self.alias.update({str(k): _txt(v, 60) for k, v in (d.get("alias") or {}).items() if _txt(v, 60)})
         self.n_recuperados = len(self.pcs)
 
     def _reiniciar_registro(self):
@@ -333,7 +368,7 @@ class Central:
         ahora = self.ahora()
         with self.lock:
             antes = len(self.registrados | {n: 0 for n in self.pcs})
-            self.registrados.clear(); self.huellas.clear(); self._reg_nuevos.clear()
+            self.registrados.clear(); self.huellas.clear(); self.huellas2.clear(); self._reg_nuevos.clear(); self.alias.clear()
             vivos = sorted((p for p in self.pcs.values() if p.last_seen is not None and ahora - p.last_seen < 600 and self._corriendo(p)),
                            key=lambda p: -(p.last_seen or 0))
             quedan, ids = {}, set()
@@ -387,6 +422,9 @@ class Central:
             for n in list(self.huellas):                           # una huella sin PC registrado ya no sirve
                 if n not in self.registrados:
                     self.huellas.pop(n, None)
+            for n in list(self.huellas2):
+                if n not in self.registrados:
+                    self.huellas2.pop(n, None)
 
     # ── modo ahorro ───────────────────────────────────────────
     def _hay_trabajo(self) -> bool:
@@ -543,11 +581,12 @@ class Central:
                 d = {"chats": sorted(self.chats_dato),
                      "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off", "silencio_desde", "silencio_hasta")}},
                      "retenidos": self.retenidos[-MAX_RETENIDOS:],
-                     "registrados": self.registrados, "huellas": self.huellas, "base_registro": self._base_registro,
+                     "registrados": self.registrados, "huellas": self.huellas, "huellas2": self.huellas2, "alias": self.alias,
+                     **({} if self.almacen else {"descargas": self.descargas_mem[-MAX_DESCARGAS_MEM:]}), "base_registro": self._base_registro,
                      "despliegue": self.despliegue_actual,
                      "version_armador": {k: self.ver[k] for k in ("avisada", "n_rec", "t_aviso")},
                      "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p), "avisar_offline": p.avisar_offline,
-                                 "snap": p.snap, "av": p.av, "oculto": p.oculto, "oculto_firma": p.oculto_firma, "fin_visto": p.fin_visto,
+                                 "snap": (dict(p.snap, descargas=[]) if p.snap else p.snap), "av": p.av, "oculto": p.oculto, "oculto_firma": p.oculto_firma, "fin_visto": p.fin_visto,
                                  "inicio_visto": p.inicio_visto, "offline": p.offline, "n_avisos_off": p.n_avisos_off, "agotado": p.agotado}
                              for n, p in self.pcs.items()}}
                 texto = json.dumps(d, ensure_ascii=False, separators=(",", ":"))   # se arma dentro del lock: el estado no cambia a medias
@@ -683,7 +722,7 @@ class Central:
                     {"command": "estado", "description": "Cómo van todos los PC"}, {"command": "pcs", "description": "PC conectados"},
                     {"command": "errores", "description": "Errores de la corrida"}, {"command": "faltantes", "description": "Casos sin HS/OGA"},
                     {"command": "excel", "description": "Pedir el Excel"}, {"command": "detener", "description": "Detener un PC"},
-                    {"command": "borrar", "description": "Quitar un PC de la lista"}, {"command": "version", "description": "Versión del Armador en cada PC"},
+                    {"command": "borrar", "description": "Quitar un PC de la lista"}, {"command": "renombrar", "description": "Cambiar el nombre de un PC"}, {"command": "cantidad", "description": "Descargas de cada PC (hoy, ayer, mes…)"}, {"command": "version", "description": "Versión del Armador en cada PC"},
                     {"command": "ayuda", "description": "Qué puedo preguntar"}]}, timeout=15)
             except ErrorTelegram:
                 pass
@@ -786,7 +825,7 @@ class Central:
         esperada = (self.cfg.get("claves_pcs") or {}).get(nombre) or self.cfg.get("clave_pcs")
         return bool(esperada) and bool(clave) and hmac.compare_digest(str(clave), str(esperada))
 
-    def recibir_reporte(self, nombre, snap, version="", probar=False, huella="") -> dict:
+    def recibir_reporte(self, nombre, snap, version="", probar=False, huella="", huella2="") -> dict:
         ahora = self.ahora()
         with self.lock:
             pc = self.pcs.get(nombre)
@@ -811,6 +850,10 @@ class Central:
                 if vieja != huella:
                     self.huellas[nombre] = huella
                     self._sucio = True
+            huella2 = _txt(huella2, 40)
+            if huella2 and self.huellas2.get(nombre) != huella2:
+                self.huellas2[nombre] = huella2; self._sucio = True
+            filas_desc = self._descargas_nuevas(pc, snap)
             volvio = pc.offline
             pc.snap, pc.last_seen, pc.version = snap, ahora, _txt(version, 20)
             if snap["running"]:
@@ -837,10 +880,216 @@ class Central:
                 c["entregado"] = ahora
                 pc.enviados[c["id"]] = c
             self._sucio = True
+        self._guardar_descargas(filas_desc)
         if probar:
             self.notificar(f"✅ Prueba desde «{nombre}»: la central recibe sus reportes ({len(self.chats())} chat(s) vinculado(s)).", forzar=True)
         return {"ok": True, "hora": ahora, "intervalo": self._intervalo_para(pc, snap),
                 "comandos": [{"id": c["id"], "tipo": c["tipo"], "args": c["args"]} for c in cmds]}
+
+    # ── control de descargas: cada descarga terminada de cada PC queda registrada (y se cuenta con /cantidad) ──
+    def _descargas_nuevas(self, pc, snap):
+        """Filas (pc, caso, codigo, ips, resultado, ts) que este reporte trae y todavía no se habían registrado. Se llama con self.lock tomado.
+          · Armador 3.3 en adelante: una fila «ok» por cada descarga de soportes TERMINADA (aunque luego falle el armado o el PC se apague).
+          · Armador anterior: no manda descargas; se cuentan los casos terminados bien (sin empresa), una vez por corrida.
+          · Todos: una fila «error» por cada caso con error de la corrida."""
+        ahora, filas, vistas = self.ahora(), [], pc.vistas
+        if len(vistas) > 60000:
+            vistas.clear()
+        def nueva(clave):
+            if clave in vistas:
+                return False
+            vistas.add(clave)
+            return True
+        inicio = snap.get("inicio_ts")
+        if snap.get("tiene_descargas"):
+            for d in snap["descargas"]:
+                ts = d["ts"] if 1.5e9 < d["ts"] < ahora + 86400 else ahora
+                if nueva(("ok", d["caso"], d["ts"])):
+                    filas.append((pc.nombre, d["caso"], d["codigo"], d["ips"], "ok", ts))
+        elif inicio and 1.5e9 < inicio < ahora + 86400:
+            for e in snap["exitosos"]:
+                det = str(e.get("detalle") or "")
+                if det.startswith(("Procesado en ejecución anterior", "Documentos ya descargados")) or not e.get("caso"):
+                    continue
+                if nueva(("ok", e["caso"], inicio)):
+                    filas.append((pc.nombre, e["caso"], "", "", "ok", inicio))
+        if inicio and 1.5e9 < inicio < ahora + 86400:
+            for e in snap["errores"]:
+                if e.get("caso") and nueva(("error", e["caso"], inicio)):
+                    filas.append((pc.nombre, e["caso"], e.get("codigo", ""), e.get("ips", ""), "error", inicio))
+        return filas
+
+    def _guardar_descargas(self, filas):
+        """Las manda a la base en segundo plano (si la base no responde quedan en cola y se reintentan en el próximo reporte);
+        sin base de datos quedan en el archivo de la central."""
+        with self._desc_lock:
+            if self.almacen:
+                self._desc_pend.extend(filas)
+                del self._desc_pend[:-MAX_DESCARGAS_MEM]
+                if self._desc_pend and (self._desc_hilo is None or not self._desc_hilo.is_alive()):
+                    self._desc_hilo = threading.Thread(target=self._vaciar_descargas, daemon=True)
+                    self._desc_hilo.start()
+            elif filas:
+                for f in filas:
+                    clave = (f[0], f[1], f[5], f[4])
+                    if clave not in self._desc_claves:
+                        self._desc_claves.add(clave); self.descargas_mem.append(f)
+                del self.descargas_mem[:-MAX_DESCARGAS_MEM]
+                self._sucio = True
+
+    def _vaciar_descargas(self):
+        with self._desc_lock:
+            lote = list(self._desc_pend)
+        if not lote:
+            return
+        if self.almacen.insertar_descargas(lote):
+            with self._desc_lock:
+                del self._desc_pend[:len(lote)]
+        else:
+            self.log(f"No pude guardar {len(lote)} descarga(s) en la base ahora; se reintenta con el próximo reporte.", "warn")
+
+    def _esperar_descargas(self, timeout=6.0):
+        h = self._desc_hilo
+        if h is not None and h.is_alive():
+            h.join(timeout)
+
+    def _renombrar_descargas_mem(self, viejo, nuevo):
+        with self._desc_lock:
+            self._desc_pend[:] = [(nuevo if f[0] == viejo else f[0],) + tuple(f[1:]) for f in self._desc_pend]
+            if not self.almacen:
+                self.descargas_mem[:] = [(nuevo if f[0] == viejo else f[0],) + tuple(f[1:]) for f in self.descargas_mem]
+                self._desc_claves = {(f[0], f[1], f[5], f[4]) for f in self.descargas_mem}
+        p = self.pcs.get(nuevo)
+        if p is not None:
+            p.vistas = {tuple(k) for k in p.vistas}
+
+    def _filas_descargas(self, desde, hasta):
+        """(ok, filas agregadas): [(pc, codigo, ips, resultado, cantidad, ultima)] entre dos instantes (epoch)."""
+        if self.almacen:
+            self._esperar_descargas(8)
+            with self._desc_lock:
+                hay_pend = bool(self._desc_pend)
+            ok, filas = self.almacen.contar_descargas(desde, hasta)
+            if not ok:
+                return False, []
+            if hay_pend:                                           # lo que la base aún no recibió también cuenta
+                with self._desc_lock:
+                    extra = [f for f in self._desc_pend if (desde is None or f[5] >= desde) and (hasta is None or f[5] < hasta)]
+                agg = {(a, b, c, d): [n, u] for a, b, c, d, n, u in filas}
+                for f in extra:
+                    k = (f[0], f[2], f[3], f[4])
+                    agg.setdefault(k, [0, 0.0]); agg[k][0] += 1; agg[k][1] = max(agg[k][1], f[5])
+                filas = [k + (v[0], v[1]) for k, v in agg.items()]
+            return True, filas
+        agg = {}
+        with self._desc_lock:
+            for pc_, _caso, cod, ips, res, ts in self.descargas_mem:
+                if (desde is None or ts >= desde) and (hasta is None or ts < hasta):
+                    a = agg.setdefault((pc_, cod, ips, res), [0, 0.0]); a[0] += 1; a[1] = max(a[1], ts)
+        return True, [k + (v[0], v[1]) for k, v in agg.items()]
+
+    def _cmd_cantidad(self, arg):
+        """/cantidad [hoy|ayer|semana|mes|total|2026-12-02|2/12] [ips] [PC]: cuántas descargas hizo cada PC (usuario)."""
+        ahora = self.ahora()
+        hoy = _local(ahora)
+        dia0 = lambda dt: dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        ini_hoy = dia0(hoy)
+        un_dia = timedelta(days=1)
+        texto = " ".join(str(arg).replace(",", " ").split())
+        periodo, desde, hasta = "hoy", ini_hoy, ini_hoy + un_dia
+        titulo = f"hoy ({ini_hoy.strftime('%d/%m')})"
+        m = re.search(r"\b(20\d\d)-(\d{1,2})-(\d{1,2})\b", texto) or None
+        m2 = None if m else re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", texto)
+        fecha = None
+        try:
+            if m:
+                fecha = ini_hoy.replace(year=int(m.group(1)), month=int(m.group(2)), day=int(m.group(3)))
+                texto = texto.replace(m.group(0), " ")
+            elif m2:
+                anio = int(m2.group(3)) if m2.group(3) else hoy.year
+                anio += 2000 if anio < 100 else 0
+                fecha = ini_hoy.replace(year=anio, month=int(m2.group(2)), day=int(m2.group(1)))
+                if not m2.group(3) and fecha > ini_hoy:
+                    fecha = fecha.replace(year=anio - 1)
+                texto = texto.replace(m2.group(0), " ")
+        except ValueError:
+            return "Esa fecha no existe. Usa el formato 2026-12-02 o 2/12."
+        palabras = _norm(texto).split()
+        resto = []
+        por_ips, hecho = False, False
+        for w in palabras:
+            if w in ("hoy",):
+                hecho = True
+            elif w == "ayer":
+                desde, hasta, titulo = ini_hoy - un_dia, ini_hoy, f"ayer ({(ini_hoy - un_dia).strftime('%d/%m')})"; hecho = True
+            elif w in ("semana", "7dias", "semanal"):
+                desde, hasta, titulo = ini_hoy - 6 * un_dia, ini_hoy + un_dia, "últimos 7 días"; hecho = True
+            elif w in ("mes", "mensual"):
+                desde, hasta, titulo = ini_hoy.replace(day=1), ini_hoy + un_dia, f"{hoy.strftime('%m/%Y')} (mes)"; hecho = True
+            elif w in ("total", "todo", "todos", "todas", "historico", "siempre", "acumulado"):
+                desde, hasta, titulo = None, None, "total acumulado"; hecho = True
+            elif w in ("ips", "empresa", "empresas"):
+                por_ips = True
+            elif w in ("por", "de", "del", "la", "el", "usuario", "usuarios", "pc", "pcs"):
+                continue
+            else:
+                resto.append(w)
+        if fecha is not None and not hecho:
+            desde, hasta, titulo = fecha, fecha + un_dia, fecha.strftime("%d/%m/%Y")
+        filtro = " ".join(resto)
+        ok, filas = self._filas_descargas(desde.timestamp() if desde else None, hasta.timestamp() if hasta else None)
+        if not ok:
+            return "No pude consultar la base de datos ahora (no responde). Intenta de nuevo en un momento."
+        if filtro:
+            filas = [f for f in filas if filtro in _norm(f[0]) or filtro in _norm(_codigo_pc(f[0]))]
+            if not filas:
+                return f"No encontré descargas de «{filtro}» en {titulo}."
+        sin_dato = "sin dato"
+        L = [f"📥 Descargas · {titulo}"]
+        tot_ok = sum(f[4] for f in filas if f[3] == "ok")
+        tot_err = sum(f[4] for f in filas if f[3] == "error")
+        if por_ips:
+            ips = {}
+            for pc_, cod, nom, res, n, u in filas:
+                a = ips.setdefault((cod, nom), {"ok": 0, "error": 0, "pcs": set(), "ult": 0.0})
+                a[res] += n; a["pcs"].add(pc_); a["ult"] = max(a["ult"], u)
+            orden = sorted(ips.items(), key=lambda kv: (-kv[1]["ok"], -kv[1]["error"], kv[0]))
+            for i, ((cod, nom), a) in enumerate(orden[:40], 1):
+                nombre = f"{cod} · {nom}" if cod and nom else (cod or nom or sin_dato)
+                L.append(f"{i}. {nombre} — {a['ok']} descarga{'s' if a['ok'] != 1 else ''}" + (f" · ❌ {a['error']}" if a["error"] else "")
+                         + f" · {len(a['pcs'])} PC")
+            if len(orden) > 40:
+                L.append(f"…y {len(orden) - 40} empresa(s) más.")
+        else:
+            pcs = {}
+            for pc_, cod, nom, res, n, u in filas:
+                a = pcs.setdefault(pc_, {"ok": 0, "error": 0, "ult": 0.0, "ips": {}})
+                a[res] += n; a["ult"] = max(a["ult"], u)
+                if res == "ok":
+                    k = cod or sin_dato
+                    a["ips"][k] = a["ips"].get(k, 0) + n
+            if not filtro and desde is not None:                  # los PC registrados sin descargas en el periodo también salen (con 0)
+                for n_ in set(self.registrados) | set(self.pcs):
+                    pcs.setdefault(n_, {"ok": 0, "error": 0, "ult": 0.0, "ips": {}})
+            orden = sorted(pcs.items(), key=lambda kv: (-kv[1]["ok"], -kv[1]["error"], _norm(kv[0])))
+            for i, (nombre, a) in enumerate(orden[:60], 1):
+                dia = ""
+                if a["ult"]:
+                    ul = _local(a["ult"])
+                    dia = f" · última {ul.strftime('%H:%M') if ul.date() == hoy.date() else ul.strftime('%d/%m %H:%M')}"
+                L.append(f"{i}. {_nombre_corto(nombre)} — {a['ok']} descarga{'s' if a['ok'] != 1 else ''}" + (f" · ❌ {a['error']}" if a["error"] else "") + dia)
+                if filtro and a["ips"]:
+                    top = sorted(a["ips"].items(), key=lambda kv: -kv[1])[:15]
+                    L.append("    " + " · ".join(f"{k} {v}" for k, v in top))
+            if len(orden) > 60:
+                L.append(f"…y {len(orden) - 60} PC más.")
+        L.append(f"\nTotal: {tot_ok} descarga{'s' if tot_ok != 1 else ''}" + (f" · ❌ {tot_err} caso(s) con error" if tot_err else "")
+                 + f" · {len({f[0] for f in filas if f[4]})} PC con actividad")
+        if not filas:
+            L = [f"📥 Descargas · {titulo}", "Todavía no hay descargas registradas en ese periodo."]
+        L.append("Otras formas: /cantidad ayer · semana · mes · total · 2026-12-02 · ips (por empresa) · /cantidad SNET018 (un PC)")
+        out = "\n".join(L)
+        return out[:3900]
 
     def _avisar_una_vez(self, clave, texto, cada_s=3600):
         """Avisos de ID repetido: el mismo PC reintenta cada pocos segundos, no se manda el mismo aviso más de una vez por hora."""
@@ -851,13 +1100,22 @@ class Central:
         if self.chats():
             self.notificar(texto)
 
-    def resolver_pc(self, nombre, version, huella=""):
+    def resolver_pc(self, nombre, version, huella="", huella2=""):
         """Desde el Armador 3.1 el ID de un PC es único. Devuelve (nombre_a_usar, bloqueado_por):
           · nombre ya registrado, ID libre o Armador viejo → (nombre, None), como siempre;
           · ID usado por otro nombre pero es el MISMO equipo (misma huella) → (nombre_registrado, None): se conserva el nombre guardado;
           · ID usado por otro nombre y otro equipo (o sin huella que lo pruebe) → (nombre, nombre_registrado): se rechaza."""
+        with self.lock:
+            nuevo = self.alias.get(nombre)
+        if nuevo:                                                  # /renombrar: el PC sigue mandando el nombre viejo y aquí se usa el nuevo
+            return nuevo, None
         if _version_tupla(version) < MIN_VERSION_ID_UNICO:
             return nombre, None
+        propio = self.id_propio(nombre, huella2) if _version_tupla(version) >= MIN_VERSION_ID_FIJO else None
+        if propio:                                                 # este equipo ya tiene su ID y no puede reportar con otro
+            self._avisar_una_vez(("fijo", nombre), f"⛔ Rechacé a «{nombre}»: ese equipo ya está registrado como «{propio}» y el ID no se puede cambiar "
+                                                   f"({id_texto(propio)}). Si de verdad le toca otro ID: /olvidar {propio}, bórralo en la base y que lo escriban de nuevo.")
+            return nombre, "ID:" + propio
         with self.lock:
             if nombre in self.registrados:
                 return nombre, None
@@ -871,6 +1129,16 @@ class Central:
         self._avisar_una_vez(("bloq", nombre), f"⛔ Rechacé a «{nombre}»: su ID ({id_texto(nombre)}) ya está registrado como «{otro}» y no es el mismo equipo. "
                                                "Si es otro PC, revisa su número; si es el mismo, que en el Armador elija «Sí, soy yo».")
         return nombre, otro
+
+    def id_propio(self, nombre, huella2):
+        """Si el equipo con esa huella fina ya está registrado con OTRO ID distinto del de `nombre`, devuelve el nombre con que está registrado."""
+        if not huella2:
+            return None
+        with self.lock:
+            for n, h in self.huellas2.items():
+                if h == huella2 and n in self.registrados and id_de_pc(n) != id_de_pc(nombre):
+                    return n
+        return None
 
     def mismo_equipo(self, registrado, huella) -> bool:
         return bool(huella and registrado and self.huellas.get(registrado) == huella)
@@ -1150,6 +1418,10 @@ class Central:
             return self._r_version()
         if cmd in ("borrar", "eliminar", "quitar"):
             return self._cmd_borrar(chat, arg)
+        if cmd in ("renombrar", "nombre"):
+            return self._cmd_renombrar(arg)
+        if cmd in ("cantidad", "consulta", "descargas", "porusuario", "usuarios", "cantidades"):
+            return self._cmd_cantidad(arg)
         if cmd == "avisos":
             a = arg.lower().strip()
             if a.isdigit() and a != "0":                          # /avisos 20 → tope de avisos de «sin reportar» por PC
@@ -1269,6 +1541,8 @@ class Central:
         conteo = f"✅{n['ok']}  ❌{n['err']}"
         if est == "marcha":
             L.append(f"  {conteo}" + (f"  ·  reportó hace {_fmt_hm(sin)}" if sin is not None else ""))
+            if _txt_ips(s.get("ips_actual")):
+                L.append(f"  🏥 {_txt_ips(s['ips_actual'])}")
             eta = self._eta_pc(pc)
             if eta is not None:
                 L.append(f"  ⏳ Termina en ~{_fmt_hm(eta)}")
@@ -1419,6 +1693,8 @@ class Central:
         L.append(f"Avisos enviados: {pc.n_avisos_off} de {tope}")
         if est == "marcha":
             L.append(f"Caso actual: {s.get('caso_actual') or '?'} — {etapa_desde_logs(s['logs'])}")
+            if _txt_ips(s.get("ips_actual")):
+                L.append(f"🏥 IPS: {_txt_ips(s['ips_actual'])}")
             eta = self._eta_pc(pc)
             if eta is not None:
                 L.append(f"⏳ Termina en ~{_fmt_hm(eta)}")
@@ -1457,6 +1733,73 @@ class Central:
             partes.append("No borré (están en marcha): " + ", ".join(en_marcha) + ".")
         return "\n".join(partes)
 
+    def _cmd_renombrar(self, arg):
+        """/renombrar SNET107 SNET107 - Victor: cambia el nombre con que se muestra y se registra un PC, sin tocar el ejecutable ni la base a mano.
+        El PC puede seguir mandando su nombre viejo: la central lo traduce (alias) y, si su Armador es 3.1, lo adopta solo."""
+        partes = str(arg).strip().split(None, 1)
+        if len(partes) < 2:
+            return ("Escribe el PC y el nombre nuevo, ej.:\n/renombrar SNET107 SNET107 - Victor\n"
+                    "(primero el código o nombre actual, después el nombre nuevo completo; el ID —SNET107— debe ser el mismo).")
+        buscado, nuevo = partes[0], " ".join(partes[1].replace(" · ", " - ").split())[:60]
+        cands = [p for p in self.pcs.values() if _norm(buscado) in (_norm(p.nombre), _norm(_codigo_pc(p.nombre)))] or self._buscar_pcs(buscado)
+        if not cands:
+            return f"No encontré ningún PC que coincida con «{buscado}». Escribe /pcs para ver los nombres."
+        if len(cands) > 1:
+            return self._opciones(buscado, cands)
+        pc = cands[0]; viejo = pc.nombre
+        if id_de_pc(nuevo) != id_de_pc(viejo):
+            return (f"El nombre nuevo debe conservar el ID de «{viejo}» ({id_texto(viejo)}). Ej.: /renombrar {_codigo_pc(viejo)} {_codigo_pc(viejo)} - Victor\n"
+                    "Para cambiar de ID hay que /olvidar el PC y borrarlo en la base.")
+        if nuevo == viejo:
+            return f"«{viejo}» ya se llama así."
+        ok, err = self.renombrar_pc(viejo, nuevo, alias=True)
+        if not ok:
+            return err
+        return (f"✏️ Listo: «{_nombre_corto(viejo)}» ahora es «{_nombre_corto(nuevo)}».\n"
+                f"El PC puede seguir mandando «{viejo}»: la central lo muestra como «{_nombre_corto(nuevo)}». "
+                "Con el Armador 3.1 el PC además adopta el nombre nuevo solo." + err)
+
+    def avisar_renombrado(self, viejo, nuevo, mismo_equipo):
+        if not self.chats():
+            return
+        self.notificar(f"✏️ «{_nombre_corto(viejo)}» ahora se llama «{_nombre_corto(nuevo)}» (cambio hecho desde el Armador de ese PC)."
+                       + ("" if mismo_equipo else "\n⚠️ Ojo: no pude comprobar que sea el mismo equipo (huella distinta o sin huella). Si no fuiste tú, usa /renombrar para corregirlo."))
+
+    def renombrar_pc(self, viejo, nuevo, alias=True):
+        """Cambia el nombre de un PC en la lista, el registro fijo, las huellas y Neon. alias=True (comando /renombrar): el PC puede seguir
+        mandando el nombre viejo y se le traduce. alias=False (el propio Armador pidió el cambio al darle «Conectar»): el PC ya manda el nombre
+        nuevo, no hace falta traducir. Devuelve (ok, texto): si ok, el texto es un aviso opcional (base de datos); si no, el motivo."""
+        with self.lock:
+            if nuevo != viejo and nuevo in self.pcs:
+                return False, f"Ya hay un PC llamado «{nuevo}»: quita primero ese con /olvidar {nuevo}."
+            pc = self.pcs.pop(viejo, None)
+            if pc is not None:
+                pc.nombre = nuevo; self.pcs[nuevo] = pc
+            if viejo in self.registrados:
+                self.registrados[nuevo] = self.registrados.pop(viejo)
+            if viejo in self.huellas:
+                self.huellas[nuevo] = self.huellas.pop(viejo)
+            if viejo in self.huellas2:
+                self.huellas2[nuevo] = self.huellas2.pop(viejo)
+            self._renombrar_descargas_mem(viejo, nuevo)
+            if viejo in self._reg_nuevos:
+                self._reg_nuevos.discard(viejo); self._reg_nuevos.add(nuevo)
+            if viejo in self._reg_sync:
+                self._reg_sync.discard(viejo); self._reg_sync.add(nuevo)
+            self.alias.pop(nuevo, None)                            # el nombre nuevo nunca debe traducirse a otro
+            for k, v in list(self.alias.items()):                  # cadenas: lo que apuntaba al nombre viejo apunta al nuevo
+                if v == viejo:
+                    self.alias[k] = nuevo
+            if alias:
+                self.alias[viejo] = nuevo
+            self._sucio = True
+        base = ""
+        self._esperar_descargas(6)
+        if self.almacen and not self.almacen.renombrar_pc(viejo, nuevo):
+            base = "\n⚠️ No pude cambiarlo en la base de datos ahora (no responde); el cambio quedó guardado en la central y se reintenta al guardar."
+        self._guardar(forzar=True)
+        return True, base
+
     def _cmd_olvidar(self, arg, n_arg):
         """Saca un PC de la lista (incluso uno oculto). Si el texto coincide con varios, no adivina: pide el nombre exacto."""
         if not str(arg).strip():
@@ -1474,6 +1817,8 @@ class Central:
         p = cands[0]
         with self.lock:
             self.pcs.pop(p.nombre, None); self._sucio = True
+            for k in [k for k, v in self.alias.items() if v == p.nombre or k == p.nombre]:
+                self.alias.pop(k, None)
         self._guardar(forzar=True)
         sql = "DELETE FROM public.pcs_registrados WHERE pc = '" + p.nombre.replace("'", "''") + "';"
         return (f"🗑️ Quité el PC «{p.nombre}» de la lista. Sigue registrado: si vuelve a reportar aparece otra vez, sin aviso de PC nuevo.\n\n"
@@ -1583,6 +1928,8 @@ class Central:
                 "/borrar — quita de la lista los PC terminados y los que completaron sin confirmar\n"
                 + auto +
                 "/borrar NOMBRE — quita solo ese PC (un PC en marcha nunca se borra). También sirve /eliminar, y cada PC tiene su botón 🗑 Borrar\n"
+                "/renombrar CODIGO NOMBRE NUEVO — cambia cómo se llama un PC, ej.: /renombrar SNET107 SNET107 - Victor (sin tocar el ejecutable ni la base)\n"
+                "/cantidad — cuántas descargas hizo cada PC hoy; también /cantidad ayer · semana · mes · total · 2026-12-02 · ips (por empresa) · /cantidad SNET018 (un PC). Alias: /consulta\n"
                 "/olvidar NOMBRE COMPLETO — saca un PC de la lista y te da el comando para borrarlo de la base de datos\n"
                 "/excel todos — un solo Excel con los resultados de todos los PC\n"
                 "/silencio — horario de silencio de noche (solo avisos graves); /silencio 22 6 · /silencio off\n"
@@ -1621,7 +1968,8 @@ class Central:
             return f"• {pc.nombre} — {self._estado_conexion(pc)} · último dato: {n['procesados']}/{n['total']}"
         if s["running"]:
             extra = f" · quedan ~{n['restantes']} ≈ {_fmt_dur(n['eta'])}" if n["eta"] else ""
-            return f"• {pc.nombre} — 🔄 caso {s.get('caso_actual') or '?'} ({s.get('indice_actual') or '?'}/{n['total']}) · ✅{n['ok']} ❌{n['err']}{extra}"
+            ips = (" · 🏥 " + (s["ips_actual"].get("codigo") or s["ips_actual"].get("nombre"))) if s.get("ips_actual") else ""
+            return f"• {pc.nombre} — 🔄 caso {s.get('caso_actual') or '?'} ({s.get('indice_actual') or '?'}/{n['total']}){ips} · ✅{n['ok']} ❌{n['err']}{extra}"
         if s["total"]:
             return f"• {pc.nombre} — {'🏁 terminó' if s['finished'] else '⏸️ detenido'}: {n['procesados']}/{n['total']} · ✅{n['ok']} ❌{n['err']}"
         return f"• {pc.nombre} — 💤 en reposo"
@@ -2196,7 +2544,7 @@ class Central:
             av["n_err"] = len(errs)
             if len(nuevos) <= 3:
                 for e in nuevos:
-                    self.notificar(p + f"❌ caso {e['caso']}: {_limpiar_rutas(e['motivo'])[:200]}")
+                    self.notificar(p + f"❌ caso {e['caso']}" + (f" ({e['codigo']})" if e.get("codigo") else "") + f": {_limpiar_rutas(e['motivo'])[:200]}")
             else:
                 self.notificar(p + f"❌ {len(nuevos)} errores nuevos: " + ", ".join(e["caso"] for e in nuevos[:6]) + " … Pregunta «errores de " + pc.nombre + "» para el detalle.")
         adv = snap["advertencias"]
@@ -2211,7 +2559,7 @@ class Central:
         cada = int(self.cfg.get("avisar_cada_casos") or 0)
         if running and cada and n["procesados"] - av["ult_n"] >= cada:   # 📊 avance cada N
             av["ult_n"] = n["procesados"]
-            self.notificar(p + "📊 " + f._r_estado(snap))
+            self.notificar(p + "📊 " + f._r_estado(snap) + (f"\n🏥 IPS: {_txt_ips(snap.get('ips_actual'))}" if _txt_ips(snap.get("ips_actual")) else ""))
 
         if running:
             self._vigilar_atasco(pc, snap, av, ahora)

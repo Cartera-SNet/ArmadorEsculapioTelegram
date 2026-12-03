@@ -36,6 +36,11 @@ class AlmacenPg:
         con.execute("""CREATE TABLE IF NOT EXISTS pcs_registrados (
                           pc TEXT PRIMARY KEY, primera_vez TIMESTAMPTZ NOT NULL DEFAULT now(),
                           ultima_vez TIMESTAMPTZ NOT NULL DEFAULT now(), version TEXT NOT NULL DEFAULT '')""")
+        con.execute("""CREATE TABLE IF NOT EXISTS descargas (
+                          pc TEXT NOT NULL, caso TEXT NOT NULL, codigo TEXT NOT NULL DEFAULT '', ips TEXT NOT NULL DEFAULT '',
+                          resultado TEXT NOT NULL DEFAULT 'ok', ts TIMESTAMPTZ NOT NULL,
+                          PRIMARY KEY (pc, caso, ts, resultado))""")
+        con.execute("CREATE INDEX IF NOT EXISTS descargas_ts ON descargas (ts)")
         self.listo = True
 
     def _con_reintentos(self, fn, intentos=3):
@@ -84,6 +89,52 @@ class AlmacenPg:
         with self._mutex:
             ok, hizo = self._con_reintentos(f)
         return ok, bool(hizo)
+
+    # ── control de descargas (una fila por descarga terminada, o por caso con error) ──
+    def insertar_descargas(self, filas):
+        """filas: [(pc, caso, codigo, ips, resultado, ts_epoch)]. Lo que ya estaba (misma PC, caso, hora y resultado) se ignora. Devuelve ok."""
+        if not filas:
+            return True
+        def f(con):
+            with con.transaction():
+                for pc, caso, codigo, ips, resultado, ts in filas:
+                    con.execute("""INSERT INTO descargas (pc, caso, codigo, ips, resultado, ts) VALUES (%s, %s, %s, %s, %s, to_timestamp(%s))
+                                   ON CONFLICT DO NOTHING""", (pc, caso, codigo, ips, resultado, ts))
+        with self._mutex:
+            ok, _ = self._con_reintentos(f)
+        return ok
+
+    def contar_descargas(self, desde=None, hasta=None):
+        """(ok, [(pc, codigo, ips, resultado, cantidad, ultima_epoch)]) entre dos instantes (epoch); None = sin límite."""
+        def f(con):
+            cond, par = [], []
+            if desde is not None:
+                cond.append("ts >= to_timestamp(%s)"); par.append(desde)
+            if hasta is not None:
+                cond.append("ts < to_timestamp(%s)"); par.append(hasta)
+            q = ("SELECT pc, codigo, ips, resultado, COUNT(*), EXTRACT(EPOCH FROM MAX(ts)) FROM descargas"
+                 + (" WHERE " + " AND ".join(cond) if cond else "") + " GROUP BY pc, codigo, ips, resultado")
+            return [(a, b, c, d, int(e), float(g)) for a, b, c, d, e, g in con.execute(q, par).fetchall()]
+        return self._con_reintentos(f)
+
+    def renombrar_pc(self, viejo, nuevo):
+        """Cambia el nombre de un PC en pcs_registrados y versiones_pc (si el nombre nuevo ya existía, se funde con él). Devuelve ok."""
+        def f(con):
+            with con.transaction():
+                con.execute("DELETE FROM pcs_registrados WHERE pc = %s", (nuevo,))      # si el nombre nuevo ya estaba, se reemplaza
+                con.execute("UPDATE pcs_registrados SET pc = %s WHERE pc = %s", (nuevo, viejo))
+                con.execute("""INSERT INTO versiones_pc (pc, version, primera_vez, ultima_vez)
+                               SELECT %s, version, primera_vez, ultima_vez FROM versiones_pc WHERE pc = %s
+                               ON CONFLICT (pc, version) DO UPDATE SET ultima_vez = GREATEST(versiones_pc.ultima_vez, EXCLUDED.ultima_vez),
+                                                                      primera_vez = LEAST(versiones_pc.primera_vez, EXCLUDED.primera_vez)""", (nuevo, viejo))
+                con.execute("DELETE FROM versiones_pc WHERE pc = %s", (viejo,))
+                con.execute("""INSERT INTO descargas (pc, caso, codigo, ips, resultado, ts)
+                               SELECT %s, caso, codigo, ips, resultado, ts FROM descargas WHERE pc = %s ON CONFLICT DO NOTHING""", (nuevo, viejo))
+                con.execute("DELETE FROM descargas WHERE pc = %s", (viejo,))     # las descargas pasan al nombre nuevo
+                return True
+        with self._mutex:
+            ok, _ = self._con_reintentos(f)
+        return ok
 
     # ── escritura ──
     def _escribir(self, texto, versiones, registro=()):

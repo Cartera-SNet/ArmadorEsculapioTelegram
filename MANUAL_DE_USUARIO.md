@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.7)
+# Manual de usuario — Central de Armador de Casos (versión 2.9)
 
 ## Qué es
 
@@ -6,9 +6,16 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.7) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.9) en Railway
 
-**Qué cambia en 2.7 (léelo antes de publicar):**
+**Qué cambia en 2.9:**
+- 📥 **Control de descargas:** la central anota **cada descarga** de cada PC en una tabla nueva de Neon (`descargas`; se crea sola, no hay que correr SQL) y el comando **`/cantidad`** (alias `/consulta`) muestra cuántas hizo cada PC/usuario.
+- 🏥 **IPS en Telegram:** `/estado`, `/pcs` y los avisos de avance muestran la empresa (código + nombre) que se está procesando.
+- 🔒 **El ID del PC (SNET001…) no se puede cambiar:** solo el nombre que va después. Ver «Novedades de la versión 2.9».
+- Para el conteo completo y la IPS hay que publicar también el **Armador 3.3**. **Orden: primero el bot (git push), después el release del Armador.**
+
+**Qué cambió en 2.8:** nuevo comando **`/renombrar`** (cambia el nombre con que se ve un PC, sin tocar el ejecutable ni la base). Ver «Novedades de la versión 2.8».
+**Qué trae la 2.7 (léelo antes de publicar):**
 - 🧹 **Al arrancar por primera vez, la 2.7 BORRA todos los PC registrados** (tabla `pcs_registrados`) **y su historial de versiones** (`versiones_pc`). Es **una sola vez**: empezamos de cero con los PC. No hace falta correr SQL.
   Solo se salvan los PC que estén corriendo en ese momento. Cada PC se vuelve a registrar solo al reportar y **desde ahí queda fijo para siempre**.
 - Desde el Armador **3.1** el ID de un PC es **único**; si es el mismo equipo con otro nombre, la central **conserva el nombre ya guardado** (ver «Novedades de la versión 2.7»).
@@ -18,14 +25,14 @@ preguntas sirven solo si quieres consultar algo.
 **Si en `/salud` todavía ves `"version": "2.1"`, el bot en Railway NO está actualizado**: por eso no aparecía el «¿eres tú?» ni las funciones nuevas. Hay que hacer el `git push` de abajo.
 
 **Qué traía la 2.4:** además del «¿eres tú?» por ID de PC (ver «Novedades de la versión 2.4»), esta versión incluye el **modo ahorro de la 2.3**: Railway puede **dormir** la central cuando ningún PC está corriendo y despertarla sola cuando haga falta (más abajo, «Novedades de la versión 2.3»).
-Para que funcione hay que hacer **3 cosas**: publicar este zip, tener «Serverless» activado en Railway y actualizar el Armador a la **2.8** en los PC.
+Para que funcione hay que hacer **3 cosas**: publicar este zip, tener «Serverless» activado en Railway y actualizar el Armador a la **3.3** en los PC.
 
 A. **Publica el zip** (pasos 1 a 4 de abajo). El archivo nuevo `railway.json` ya trae `sleepApplication: true`, o sea que le dice a Railway que duerma el servicio.
 B. **Revisa el interruptor en Railway:** tu servicio del bot → **Settings** → **Serverless** → debe estar **activado**. (Es el interruptor que dijiste que ya activaste.)
    Railway solo aplica ese cambio cuando el servicio se vuelve a publicar: el `git push` del paso 2 ya lo hace.
-C. **Actualiza el Armador a la 2.8 en cada PC** (se actualiza solo cuando publicas el release; ver LEEME del Armador). **Sin la 2.7 o más, los PC en reposo
+C. **Actualiza el Armador a la 3.3 en cada PC** (se actualiza solo cuando publicas el release; ver LEEME del Armador). **Sin la 2.7 o más, los PC en reposo
    siguen reportando cada 15 segundos y la central nunca duerme.** Con una central 2.3 y PC viejos, todo funciona igual que antes, solo que sin dormir.
-D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.7"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
+D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.9"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
    «🟢 La central arrancó» en Telegram: te dice por qué (por ejemplo, que no encontró la dirección pública). Para apagar todo el modo ahorro: variable `AHORRO=0` en Railway.
 E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormida, la primera respuesta puede tardar unos segundos (se está despertando); Telegram reintenta solo.
 
@@ -36,11 +43,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.7: registro desde cero, ID unico, mismo PC conserva nombre, /eliminar"
+   git commit -m "Central 2.9: /cantidad, descargas por PC, IPS en Telegram, ID fijo"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.7"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.9"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -51,7 +58,7 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 
 No necesitas `npm`, `wrangler` ni crear nada nuevo: es el mismo servicio de Railway.
 
-Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 2.8**
+Para que los PC manden el aviso final al terminar, actualiza también el **Armador de Casos a la versión 3.3**
 (ver más abajo «Por qué a veces no llega el aviso final»).
 
 ## ⚠️ IMPORTANTE: base de datos Neon (para que un push no borre nada)
@@ -80,6 +87,49 @@ tener un **Volume** (disco permanente) montado en `/data`:
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
 
+## Novedades de la versión 2.9 — control de descargas, `/cantidad`, IPS e ID fijo
+
+**1) Cada descarga queda anotada.** El Armador 3.3 avisa a la central **cada vez que termina de descargar los soportes de un caso** (aunque después falle el armado o el PC se apague).
+La central lo guarda en la tabla `descargas` de Neon (PC, caso, código y nombre de la empresa, hora, y si fue «ok» o «error»). Un reporte repetido **no** cuenta dos veces.
+- «Usuario» = el **nombre del PC** (ej. «SNET001 · Victor»). El conteo sigue al nombre: si renombras un PC (con `/renombrar` o con «Guardar» en el Armador), **todas sus descargas pasan al nombre nuevo**.
+- ❌ en la lista = casos de ese PC que terminaron con **error** (se cuentan aparte; una descarga que luego falló al armar cuenta como descarga y además como ❌).
+- **No hay histórico anterior:** se cuenta desde que se publica la 2.9. Un Armador **anterior a 3.3** no manda cada descarga: de ese PC se cuentan los casos terminados bien (una vez por corrida) y su empresa sale como «sin dato».
+- Las descargas **no se borran** con `/olvidar`, `/borrar` ni con el «registro desde cero». Si la base no responde, quedan en cola y se guardan cuando vuelve. Sin Neon se guardan en el archivo de la central (hasta 20 000).
+
+**2) `/cantidad`** (también `/consulta`, `/descargas`, `/porusuario`):
+| Escribes | Muestra |
+|---|---|
+| `/cantidad` | descargas de **hoy** de cada PC (hora de Colombia), de mayor a menor, con ❌ y la hora de la última; los PC sin descargas salen con 0 |
+| `/cantidad ayer` · `semana` · `mes` · `total` | ayer · últimos 7 días · el mes en curso · todo lo acumulado |
+| `/cantidad 2026-12-02` o `/cantidad 2/12` | un día concreto |
+| `/cantidad ips` (también `hoy ips`, `mes ips`…) | lo mismo pero **por empresa (IPS)**, con cuántos PC la trabajaron |
+| `/cantidad SNET001` (también `mes SNET001`) | solo ese PC, con el desglose por empresa |
+Está en el menú de Telegram y en `/ayuda`.
+
+**3) La IPS que se está procesando** (código + nombre de la empresa, tomados del caso de la plantilla) sale en `/estado`, `/estado NOMBRE`, `/pcs` y en el aviso de avance cada N casos; los avisos de ❌ error traen el código de la empresa.
+
+**4) El ID del PC no se cambia.** El ID (SNET001) es lo que identifica al PC y no se repite; **solo se puede cambiar lo que va después** («SNET001 - Victor» → «SNET001 - VYepes»).
+- Armador 3.3: el botón «Guardar» **rechaza** un ID distinto al que ese equipo ya tiene registrado y rechaza nombres que no empiecen por un ID (letras + número).
+- La central (2.9) también lo comprueba: si un equipo con Armador 3.3 ya está registrado con un ID y reporta con otro, responde 409 y te avisa «⛔ Rechacé a …». El ID se une al equipo con una huella más fina (código de Windows + nombre de Windows + tarjeta de red); dos PC clonados de una misma imagen no se confunden.
+- Cambiar el ID de verdad lo hace solo el administrador: `/olvidar NOMBRE COMPLETO`, borrar la fila en Neon con el comando que te da, y escribir el ID nuevo en ese PC.
+- `/renombrar` ya exigía el mismo ID.
+
+## Novedades de la versión 2.8 — /renombrar
+
+**Para qué sirve:** cuando un PC quedó registrado con un nombre corto (ej. «SNET107») y quieres que se vea completo («SNET107 - Victor»).
+Desde el diálogo del Armador no se puede: con el ID repetido el Armador te hace «Sí, soy yo» y conserva el nombre ya registrado. Esto lo resuelve desde Telegram.
+
+- **Uso:** `/renombrar CODIGO NOMBRE NUEVO` — ej. `/renombrar SNET107 SNET107 - Victor`. Primero el código (o nombre actual) y después el nombre nuevo completo.
+- El **ID tiene que ser el mismo** (SNET107). Para cambiar de ID: `/olvidar` + borrar en la base.
+- Qué hace: cambia el nombre en la lista, en el registro fijo y en Neon (`pcs_registrados` y `versiones_pc`), y guarda un **alias** («SNET107» → «SNET107 - Victor»).
+- **El PC no necesita cambiar nada:** puede seguir mandando «SNET107» (cualquier versión del Armador) y el bot lo muestra siempre como «SNET107 · Victor». Con el Armador 3.1 además adopta el nombre nuevo solo.
+- Si lo renombras otra vez, los alias viejos apuntan al nombre nuevo.
+- **Desde el Armador 3.2** el propio PC puede cambiar su nombre: al pulsar **«Guardar»** con un nombre nuevo para un ID ya registrado, el Armador le pide a la central (`/api/renombrar`)
+  que cambie el nombre registrado por el que escribió el usuario; te llega «✏️ … ahora se llama …». Si la central no puede comprobar que es el mismo equipo, el Armador pregunta antes
+  y el aviso trae un ⚠️. En ese caso no se crea alias: el PC ya manda el nombre nuevo.
+- `/olvidar NOMBRE` también borra los alias de ese PC. El alias se guarda en la base (Neon) y sobrevive a los `git push`.
+- Está en el menú de Telegram y en `/ayuda`.
+
 ## Novedades de la versión 2.7 — registro desde cero e ID único (Armador 3.1)
 
 - **Empezar de cero (una sola vez):** el primer arranque de la 2.7 borra todos los PC registrados y su historial de versiones, y anota en la base una marca
@@ -91,7 +141,7 @@ tener un **Volume** (disco permanente) montado en `/data`:
     En el Armador sale «Ese ID de PC ya está registrado en la central con otro nombre…»; hay que abrir el botón Telegram y elegir **«Sí, soy yo»**.
   - Los Armador **anteriores a 3.1** no se bloquean (para no dejarlos mudos): solo generan el aviso «⚠️ mismo ID».
 - **Si un nombre pasa a otro equipo** (reinstalaron Windows o cambiaron el PC): la central avisa «⚠️ ahora reporta desde OTRO equipo» y actualiza la huella.
-- **Para cambiar el nombre de un PC a propósito:** `/olvidar NOMBRE COMPLETO` + el `DELETE` que te da el bot en Neon, y luego guardar el nombre nuevo en el Armador.
+- **Para cambiar el nombre de un PC a propósito:** usa `/renombrar CODIGO NOMBRE NUEVO` (versión 2.8).
 - **Para volver a empezar de cero en el futuro:** en Neon → SQL Editor: `DELETE FROM public.pcs_registrados; DELETE FROM public.versiones_pc;` y luego `/olvidar` de los que queden en `/estado`.
 
 ## Novedades de la versión 2.5 — borrar con facilidad y ID repetido
@@ -296,6 +346,7 @@ Antes (versión anterior):
 | `/estado NOMBRE` | El detalle de **un** PC: avance, ✅/❌, hora de inicio, último reporte y avisos enviados. Ej.: `/estado andres`, `/estado SNET100`. Si el nombre coincide con varios, te muestra las opciones; si con ninguno, te lo dice. |
 | `/borrar` | Quita de la lista **todos** los PC terminados (✅) y los que completaron sin confirmar (🏁). Responde cuántos borró y cuáles. **Nunca** borra un PC en marcha. |
 | `/eliminar NOMBRE` | Lo mismo que `/borrar NOMBRE`. También hay botón «🗑 Borrar» en `/estado`. |
+| `/cantidad` (o `/consulta`) | Descargas de cada PC/usuario: hoy por defecto; `ayer`, `semana`, `mes`, `total`, una fecha, `ips` (por empresa) o un PC. Ver «Novedades de la versión 2.9». |
 | `/olvidar NOMBRE COMPLETO` | Saca un PC de la lista y te da el comando SQL para borrarlo de la base. Si hay varios parecidos, te los lista. |
 | `/borrar NOMBRE` | Quita solo ese PC. Si está **sin reportar (⚠️)**, antes te pide confirmación con los botones «Sí, borrar» / «Cancelar» (también sirve responder SÍ o NO). |
 | `/avisos N` | Cuántos avisos manda la central por PC con problema (sin reportar, sin avance o mismo caso) antes del último (por defecto 15, mínimo 2). Ej.: `/avisos 20`. |
@@ -442,6 +493,7 @@ vive solo en Railway. Solo reciben avisos los chats vinculados.
 - `central.py`: avisos (`_tick_pc`, `_vigilar_atasco`, `_vigilar_conexion`, `_avisar_fin`), los estados de un PC
   (`_estado_pc`, `_completo`), `/estado` (`_estado_todos`, `_estado_uno`), `/borrar` y los botones (`_cmd_borrar`,
   `_procesar_boton`) y respuestas.
+- 2.8: `_cmd_renombrar`, `alias` (en `resolver_pc` y en el estado guardado) y `AlmacenPg.renombrar_pc`.
 - 2.7: `_reiniciar_registro` (y `AlmacenPg.reiniciar_registro`), `resolver_pc`, `mismo_equipo`, `huellas` y `BASE_REGISTRO` en `central.py`; `/api/reportar` (409 / `nombre_oficial`) y `/api/nombre` (`mismo_pc`) en `servidor.py`.
 - 2.5: `_cmd_olvidar`, `_ids_repetidos`, `_aviso_ids_repetidos`, botón `pc:b:ID` en `_boton_pc`.
 - ID de PC (2.4): `id_de_pc`, `id_texto`, `nombre_con_mismo_id` en `central.py`; ruta `/api/nombre` en `servidor.py`.

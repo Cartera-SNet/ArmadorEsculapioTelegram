@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.10)
+# Manual de usuario — Central de Armador de Casos (versión 2.11)
 
 ## Qué es
 
@@ -6,9 +6,10 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.10) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.11) en Railway
 
-**Qué cambia en 2.10 (cambio chico):** el «⏳ Termina en ~…» de `/estado` y de los avisos ahora usa el **tiempo restante preciso del Armador 3.8** (con su ritmo real, sin contar los casos que ya venían terminados ni las pausas). Un número de caso **repetido** en el archivo ya no se cuenta dos veces en «quedan ~N casos». Con un Armador anterior a 3.8 todo sigue como antes. Ver «Novedades de la versión 2.10».
+**Qué cambia en 2.11:** nuevo comando **`/log`**: te manda en un archivo el **registro (log) de todos los PC** juntos, con la hora y el nombre de cada PC, para no pedírselo a cada uno. La central guarda las líneas importantes en una tabla nueva de Neon (`log_pc`; se crea sola, no hay que correr SQL) y borra sola lo de más de 30 días. **Para que un PC aparezca hay que publicar también el Armador 3.12** (los PC con Armador anterior siguen funcionando igual, pero no entran al log general). **También en 2.11:** `/terminados`, `/pendientes` (Excel para volver a cargar), `/reanudar`, `/reiniciar` y `/pantalla` (ver «Novedades de la versión 2.11 (parte 2)»). **Orden: primero el bot (git push), después el release del Armador 3.12.** Ver «Novedades de la versión 2.11».
+**Qué cambió en 2.10 (cambio chico):** el «⏳ Termina en ~…» de `/estado` y de los avisos ahora usa el **tiempo restante preciso del Armador 3.8** (con su ritmo real, sin contar los casos que ya venían terminados ni las pausas). Un número de caso **repetido** en el archivo ya no se cuenta dos veces en «quedan ~N casos». Con un Armador anterior a 3.8 todo sigue como antes. Ver «Novedades de la versión 2.10».
 **Orden: primero el bot (git push), después el release del Armador 3.8.**
 
 **Qué trajo la 2.9:**
@@ -35,7 +36,7 @@ B. **Revisa el interruptor en Railway:** tu servicio del bot → **Settings** �
    Railway solo aplica ese cambio cuando el servicio se vuelve a publicar: el `git push` del paso 2 ya lo hace.
 C. **Actualiza el Armador a la 3.3 en cada PC** (se actualiza solo cuando publicas el release; ver LEEME del Armador). **Sin la 2.7 o más, los PC en reposo
    siguen reportando cada 15 segundos y la central nunca duerme.** Con una central 2.3 y PC viejos, todo funciona igual que antes, solo que sin dormir.
-D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.10"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
+D. **Comprueba:** `https://TU-CENTRAL/salud` debe decir `"version": "2.11"`, `"modo_ahorro": true` y `"webhook": true`. Si `webhook` dice `false`, mira el mensaje
    «🟢 La central arrancó» en Telegram: te dice por qué (por ejemplo, que no encontró la dirección pública). Para apagar todo el modo ahorro: variable `AHORRO=0` en Railway.
 E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormida, la primera respuesta puede tardar unos segundos (se está despertando); Telegram reintenta solo.
 
@@ -46,11 +47,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.10: tiempo restante preciso en Telegram"
+   git commit -m "Central 2.11: registro general (log) de todos los PC"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.10"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.11"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -89,6 +90,51 @@ tener un **Volume** (disco permanente) montado en `/data`:
    después, `"guardado_hace_seg"` con un número bajo. Esto se hace **una sola vez**: los siguientes push ya no lo tocan.
 4. Cada vez que el bot arranca manda a Telegram una línea que lo confirma:
    «💾 Recuperé el estado de N PC…» (con Volume) o «⚠️ No tengo disco permanente…» (sin Volume).
+
+## Novedades de la versión 2.11 — registro general (`/log`)
+
+**Para qué sirve:** ver lo que pasó en todos los PC sin pedirle el log a cada uno. Cada línea trae la **hora** y el **nombre del PC**.
+
+| Escribes | Te manda |
+|---|---|
+| `/log` | un archivo `.txt` con el registro de **hoy** de todos los PC, ordenado por hora |
+| `/log ayer` · `semana` · `mes` | el de ayer · los últimos 7 días · el mes en curso |
+| `/log 2026-12-02` o `/log 2/12` | un día concreto |
+| `/log SNET018` (también `/log ayer SNET018`) | solo ese PC |
+| `/log SNET018 detalle` | las **últimas líneas con todo el detalle técnico** que ese PC reportó (sirve cuando algo falló y quieres ver qué hizo el robot paso a paso) |
+
+**Qué se guarda:** las líneas importantes — cuándo inició y terminó cada sesión, cada caso que empezó (`[3/50] Procesando …`), los **avisos ⚠️, errores ❌ y éxitos ✅**, los resultados finales y la parada por Telegram. Los pasos mecánicos del robot (clics, esperas, «Navegando a Soportes»…) **no** se guardan, para que el registro sea corto y fácil de leer; para verlos usa `/log SNET018 detalle`.
+**Cuánto tiempo:** 30 días; lo más viejo se borra solo. El archivo trae al inicio un resumen por PC (cuántas líneas, avisos y errores).
+
+**Cómo llega al bot:** el Armador 3.12 numera cada línea de su registro y se la manda a la central junto con su reporte de siempre. Si el PC pierde internet, **guarda las líneas y las manda cuando vuelve** (nada se pierde), y la central ignora las repetidas. La central las guarda en Neon (tabla `log_pc`); si Neon no responde las deja en cola y las reintenta. Sin Neon se guardan en el archivo de la central.
+- Los datos personales de la ruta (el usuario de Windows en `C:\Users\…`) se quitan antes de guardar.
+- Si renombras un PC (`/renombrar` o «Guardar» en el Armador), **su registro pasa al nombre nuevo**.
+- `/borrar`, `/olvidar` y el registro desde cero **no borran** el log.
+- Un PC con Armador anterior a 3.12 no entra al log general; `/log` avisa si no hay nada guardado en ese periodo.
+
+## Novedades de la versión 2.11 (parte 2) — terminados, pendientes, reanudar, reiniciar y pantalla
+
+Todo esto se maneja desde Telegram, sin ir al PC. **Necesita el Armador 3.12 en ese PC.**
+
+| Escribes | Qué pasa |
+|---|---|
+| `/terminados` | La lista de PC que ya terminaron, **también los que ya quitaste de `/estado`** (se guardan 24 horas). Cada uno trae botones: 📎 Excel (su reporte), 📋 Pendientes, 👁 Mostrar (vuelve a salir en `/estado`) y 🗑 Quitar. |
+| `/borrar` | Quita **al instante** los terminados (no hace falta esperar las 2 horas). Siguen disponibles en `/terminados` 24 horas. |
+| `/pendientes` (o `/pendientes SNET018`) | Te manda un **Excel listo para volver a cargar en el Armador** con los casos que **no se descargaron** (error) y los que **quedaron pendientes** (nunca se procesaron). La primera hoja, «Plantilla», es la que se carga con «Elegir Excel»; las otras hojas explican: «No descargados» (con el motivo), «Pendientes» y «Con faltantes» (casos que sí se descargaron pero les faltan soportes; esos no van en la plantilla). Si el PC está encendido, lo arma el propio PC y conserva la **aseguradora y la ruta**; si está apagado o tiene un Armador viejo, la central lo arma con lo último que reportó (**solo números de caso**). |
+| `/quedan` | Lo que hacía antes `/pendientes`: la lista de números de caso pendientes en el chat. |
+| `/reanudar SNET018` | Retoma ese PC donde quedó. **No toca lo ya hecho:** los casos terminados se saltan, se repite solo el que quedó a medias y se reintentan los que dieron error. Antes te pide confirmación con botones. |
+| `/reiniciar SNET018` | Para un PC que se **quedó pegado**: corta con calma el caso en curso (lo ya terminado queda guardado) y lo retoma enseguida. También pide confirmación. |
+| `/pantalla SNET018` | Te manda una **foto de la pantalla** de ese PC en este momento (para ver el error). **Solo se toma cuando tú la pides**, nunca sola. |
+
+**Botones:** en `/estado NOMBRE` aparecen ▶️ Reanudar (o 🔄 Reiniciar si está en marcha), 🖼 Pantalla y 📋 Casos pendientes. Los avisos de «sin avance» también los traen.
+
+**Cosas que debes saber**
+- El PC tiene que estar **encendido, con Windows desbloqueado, con el Armador abierto y Esculapio con la sesión iniciada.**
+- Al recibir la orden, el PC espera unos **10 segundos** y avisa en su registro antes de que el robot tome el mouse y el teclado: que nadie lo esté usando.
+- Si el PC estaba en **reposo** (modo ahorro) puede tardar en enterarse, hasta unos 30 minutos. Si en 5 minutos no responde, el bot te avisa que la orden **venció y no se hizo nada**; pídela otra vez.
+- No existe «empezar de cero» desde Telegram (para no perder trabajo por error); eso se hace en el PC.
+- La foto de pantalla puede mostrar **datos de pacientes**: no la reenvíes.
+- Si el PC tiene un Armador anterior a 3.12 el bot te lo dice y no hace nada.
 
 ## Novedades de la versión 2.10 — tiempo restante preciso
 
@@ -356,6 +402,8 @@ Antes (versión anterior):
 | `/estado NOMBRE` | El detalle de **un** PC: avance, ✅/❌, hora de inicio, último reporte y avisos enviados. Ej.: `/estado andres`, `/estado SNET100`. Si el nombre coincide con varios, te muestra las opciones; si con ninguno, te lo dice. |
 | `/borrar` | Quita de la lista **todos** los PC terminados (✅) y los que completaron sin confirmar (🏁). Responde cuántos borró y cuáles. **Nunca** borra un PC en marcha. |
 | `/eliminar NOMBRE` | Lo mismo que `/borrar NOMBRE`. También hay botón «🗑 Borrar» en `/estado`. |
+| `/terminados` · `/pendientes` · `/reanudar` · `/reiniciar` · `/pantalla` | Ver terminados (también los quitados), Excel de casos por volver a cargar, retomar o reiniciar un PC y foto de su pantalla. Ver «Novedades de la versión 2.11 (parte 2)». |
+| `/log` | El registro (log) de todos los PC en un archivo, con hora y nombre de cada PC: hoy por defecto; `ayer`, `semana`, `mes`, una fecha, un PC o `SNET018 detalle`. Ver «Novedades de la versión 2.11». |
 | `/cantidad` (o `/consulta`) | Descargas de cada PC/usuario: hoy por defecto; `ayer`, `semana`, `mes`, `total`, una fecha, `ips` (por empresa) o un PC. Ver «Novedades de la versión 2.9». |
 | `/olvidar NOMBRE COMPLETO` | Saca un PC de la lista y te da el comando SQL para borrarlo de la base. Si hay varios parecidos, te los lista. |
 | `/borrar NOMBRE` | Quita solo ese PC. Si está **sin reportar (⚠️)**, antes te pide confirmación con los botones «Sí, borrar» / «Cancelar» (también sirve responder SÍ o NO). |
@@ -367,7 +415,7 @@ Antes (versión anterior):
 | `/avisos on` · `/avisos off` | Activa o silencia todos los avisos automáticos. |
 | `/ayuda` | La lista de comandos. |
 
-Otros comandos que ya existían: `/pcs`, `/errores`, `/faltantes`, `/pendientes`, `/caso N`, `/excel`, `/log`, `/detener`.
+Otros comandos que ya existían: `/pcs`, `/errores`, `/faltantes`, `/quedan` (antes `/pendientes`), `/caso N`, `/excel`, `/log`, `/detener`.
 También puedes escribir con tus palabras («cómo van todos» muestra lo mismo que `/estado`).
 
 ## Los estados de un PC (los que ves en `/estado`)

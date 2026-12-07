@@ -33,7 +33,7 @@ from flask import Flask, jsonify, request
 
 from central import Central, id_de_pc, id_texto, nombre_pc_valido, sanear_snap
 
-VERSION = "2.10"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.11"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -115,6 +115,7 @@ if os.environ.get("NO_AUTOSTART") != "1" and central.api:
     central.iniciar()
 
 import atexit
+atexit.register(lambda: central.vaciar_logs_ya(5))             # lo último del log general también llega a la base
 atexit.register(lambda: central._guardar(forzar=True))     # al apagarse (push, reinicio) se guarda lo último
 
 # ── límite de intentos con clave mala, por IP ─────────────────

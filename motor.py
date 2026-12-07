@@ -140,6 +140,18 @@ class API:
                                      headers={"Content-Type": f"multipart/form-data; boundary={borde}"}, method="POST")
         return self._enviar(req, 60)
 
+    def send_photo(self, chat_id, nombre: str, datos: bytes, caption: str = ""):
+        """Manda una imagen como foto (se ve directo en el chat, sin descargarla)."""
+        borde = "----armador" + secrets.token_hex(8)
+        def campo(k, v):
+            return (f'--{borde}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode("utf-8")
+        cuerpo = campo("chat_id", chat_id) + (campo("caption", caption[:1000]) if caption else b"")
+        cuerpo += (f'--{borde}\r\nContent-Disposition: form-data; name="photo"; filename="{nombre}"\r\n'
+                   f'Content-Type: image/jpeg\r\n\r\n').encode("utf-8") + datos + f"\r\n--{borde}--\r\n".encode()
+        req = urllib.request.Request(f"{self.base}/bot{self.token}/sendPhoto", data=cuerpo,
+                                     headers={"Content-Type": f"multipart/form-data; boundary={borde}"}, method="POST")
+        return self._enviar(req, 60)
+
 
 # ─────────────────────────────────────────────────────────────
 # CONOCIMIENTO DEL PROCESO (sirve para las respuestas por reglas y como contexto para la IA)

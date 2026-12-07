@@ -73,6 +73,9 @@ def sanear_snap(s) -> dict:
         "faltantes": [{"caso": _txt(e.get("caso"), 12), "falta": _txt(e.get("falta"), 160)} for e in dicts("faltantes", 5000)],
         "logs": [{"ts": _txt(e.get("ts"), 8), "msg": _limpiar_rutas(_txt(e.get("msg"), 300)), "level": _txt(e.get("level"), 8)} for e in dicts("logs", 120)],
         "log_total": _ent(s.get("log_total")),
+        "log_sesion": _ent(s.get("log_sesion")),                           # Armador 3.12 en adelante: líneas del log por entregar (log general)
+        "log_lote": [{"n": _ent(e.get("n")), "t": _flt(e.get("t")), "level": _txt(e.get("level"), 8), "msg": _limpiar_rutas(_txt(e.get("msg"), 300))}
+                     for e in dicts("log_lote", 400) if _ent(e.get("n")) > 0],
         "ruta_descargas": _limpiar_rutas(_txt(s.get("ruta_descargas"), 200)),
     }
 
@@ -135,6 +138,19 @@ def _id_pc(nombre) -> str:
 
 MIN_VERSION_ID_FIJO = (3, 3, 0, 0)           # desde esta versión del Armador el ID de un PC no se puede cambiar (la central lo comprueba)
 MAX_DESCARGAS_MEM = 20000                    # sin base de datos, cuántas descargas se guardan en el archivo de la central
+OCULTOS_HORAS = 24                           # cuánto tiempo se guardan los PC terminados que se quitaron de la lista (para verlos con /terminados)
+ORDEN_VENCE_S = {"reanudar": 300, "reiniciar": 300, "pantalla": 300, "plantilla": 300}    # cuánto espera una orden antes de darla por perdida (las demás, 120 s)
+LOG_DIAS = 30                                # cuántos días se guarda el log general (después se borra solo)
+MAX_LOG_MEM = 20000                          # sin base de datos, cuántas líneas del log general se guardan en el archivo de la central
+MAX_LOG_LINEAS = 30000                       # tope de líneas que arma un /log (si hay más, quedan las más nuevas)
+# Líneas de nivel «info» que SÍ entran al log general (las de aviso, error y éxito entran siempre). Lo demás es detalle técnico del robot.
+_LOG_INFO_RELEVANTE = re.compile(
+    r"^(\[\d+/\d+\]|Nueva sesión|Reanudando sesión|Fin de sesión|Total\b|Tiempo total|Resultados:|Reporte Excel|Excel de resultados|"
+    r"Carpeta de destino|Carpeta del caso|Separación por aseguradora|Hay \d+ número|Plantilla diferente|Iniciando|Árbol de Soportes cargado|"
+    r"Señal de parada|Sesiones eliminadas)")
+
+def _log_relevante(nivel, msg) -> bool:
+    return nivel in ("warn", "error", "ok") or bool(_LOG_INFO_RELEVANTE.match(msg))
 
 def _txt_ips(ia) -> str:
     """«CMVS · Centro Medico y Rehabilitacion Valle Salud S.A.S» (o solo el código) de un diccionario {codigo, nombre}; '' si no hay."""
@@ -203,6 +219,7 @@ class Pc:
         self.agotado = False            # ya se mandó el ÚLTIMO AVISO: no se manda nada más de este PC
         self.oculto = False             # borrado con /borrar mientras seguía reportando (reaparece si arranca una corrida nueva)
         self.oculto_firma = None
+        self.mostrar_hasta = 0.0        # «👁 Mostrar» desde /terminados: hasta cuándo no se vuelve a quitar solo (no se guarda)
         self.fin_visto = None           # cuándo vimos por primera vez que terminó (si el PC no manda su hora de fin)
         self.inicio_visto = None        # cuándo vimos arrancar la corrida (si el PC no manda su hora de inicio)
         self.t_marcha = None            # última vez que se vio una corrida en marcha (no se guarda): decide cuánto tardar en pedir el siguiente reporte
@@ -231,6 +248,7 @@ class Central:
         self._stop = threading.Event()
         self._salida = queue.Queue()
         self._pend_detener = {}
+        self._pend_reanudar = {}                                   # chat → (hora, nombre del PC, «reanudar» | «reiniciar»): esperando que pulse «Sí»
         self.n_recuperados = 0
         _fijar_zona(cfg.get("zona_horaria"))
         self.retenidos, self.ret_docs, self.ret_omitidos = [], [], 0    # avisos guardados durante el horario de silencio
@@ -252,6 +270,9 @@ class Central:
         self.descargas_mem = []                                    # (pc, caso, codigo, ips, resultado, ts): solo se usa SIN base de datos
         self._desc_claves, self._desc_pend, self._desc_hilo = set(), [], None
         self._desc_lock = threading.Lock()
+        self.logs_mem = []                                         # (pc, sesion, n, ts, nivel, msg): solo se usa SIN base de datos
+        self._log_claves, self._log_pend, self._log_hilo = set(), [], None
+        self._log_lock = threading.Lock()
         self.alias = {}                                            # nombre viejo → nombre nuevo (/renombrar): el PC sigue mandando el viejo y se muestra el nuevo   # huella del equipo de cada PC registrado
         self.registrados, self._reg_sync, self._reg_nuevos = {}, set(), set()    # PC registrados (solo se borran a mano en la base)
         self._t_sync_reg, self._sync_reg_activo = 0.0, False
@@ -348,6 +369,16 @@ class Central:
                 if clave not in self._desc_claves:
                     self._desc_claves.add(clave); self.descargas_mem.append(fila)
             self.descargas_mem = self.descargas_mem[-MAX_DESCARGAS_MEM:]
+        if not self.almacen:                                       # sin base de datos el log general viaja en el archivo de la central
+            for r in (d.get("logs") or []):
+                try:
+                    pc_, ses, n, ts, niv, msg = r
+                    fila = (_txt(pc_, 60), int(ses), int(n), float(ts), _txt(niv, 8), _txt(msg, 300))
+                except (TypeError, ValueError):
+                    continue
+                if fila[:3] not in self._log_claves:
+                    self._log_claves.add(fila[:3]); self.logs_mem.append(fila)
+            self.logs_mem = self.logs_mem[-MAX_LOG_MEM:]
         self._base_registro = _txt(d.get("base_registro"), 10)
         self.alias.update({str(k): _txt(v, 60) for k, v in (d.get("alias") or {}).items() if _txt(v, 60)})
         self.n_recuperados = len(self.pcs)
@@ -584,11 +615,11 @@ class Central:
                      "ajustes": {"avisos_activos": self.avisos_activos, **{k: self.cfg.get(k) for k in ("avisar_cada_casos", "latido_minutos", "alerta_sin_avance_minutos", "max_avisos_off", "silencio_desde", "silencio_hasta")}},
                      "retenidos": self.retenidos[-MAX_RETENIDOS:],
                      "registrados": self.registrados, "huellas": self.huellas, "huellas2": self.huellas2, "alias": self.alias,
-                     **({} if self.almacen else {"descargas": self.descargas_mem[-MAX_DESCARGAS_MEM:]}), "base_registro": self._base_registro,
+                     **({} if self.almacen else {"descargas": self.descargas_mem[-MAX_DESCARGAS_MEM:], "logs": self.logs_mem[-MAX_LOG_MEM:]}), "base_registro": self._base_registro,
                      "despliegue": self.despliegue_actual,
                      "version_armador": {k: self.ver[k] for k in ("avisada", "n_rec", "t_aviso")},
                      "pcs": {n: {"last_seen": p.last_seen, "version": p.version, "corriendo": self._corriendo(p), "avisar_offline": p.avisar_offline,
-                                 "snap": (dict(p.snap, descargas=[]) if p.snap else p.snap), "av": p.av, "oculto": p.oculto, "oculto_firma": p.oculto_firma, "fin_visto": p.fin_visto,
+                                 "snap": (dict(p.snap, descargas=[], log_lote=[]) if p.snap else p.snap), "av": p.av, "oculto": p.oculto, "oculto_firma": p.oculto_firma, "fin_visto": p.fin_visto,
                                  "inicio_visto": p.inicio_visto, "offline": p.offline, "n_avisos_off": p.n_avisos_off, "agotado": p.agotado}
                              for n, p in self.pcs.items()}}
                 texto = json.dumps(d, ensure_ascii=False, separators=(",", ":"))   # se arma dentro del lock: el estado no cambia a medias
@@ -619,7 +650,10 @@ class Central:
     def _enviar_doc(self, chat, nombre, datos, caption=""):
         self._salida.put(("doc", chat, nombre, datos, caption))
 
-    def notificar(self, texto, forzar=False, grave=False):
+    def _enviar_foto(self, chat, nombre, datos, caption=""):
+        self._salida.put(("foto", chat, nombre, datos, caption))
+
+    def notificar(self, texto, forzar=False, grave=False, botones=None):
         """grave=True: llega siempre (PC caído con corrida, sin avance, último aviso). Lo demás, en el horario de silencio,
         se guarda y se manda junto cuando termina."""
         if not forzar and not self.avisos_activos:
@@ -628,7 +662,7 @@ class Central:
             self._retener(texto)
             return
         for chat in self.chats():
-            self._enviar(chat, texto)
+            self._enviar(chat, texto, botones)
         self._t_msg = self.ahora()
 
     # ── horario de silencio ───────────────────────────────────
@@ -701,6 +735,8 @@ class Central:
                             continue
                         self.api.send_message(item[1], parte, item[3] if (len(item) > 3 and i == len(partes) - 1) else None)
                         hechas = i + 1
+                elif item[0] == "foto":
+                    self.api.send_photo(item[1], item[2], item[3], item[4])
                 else:
                     self.api.send_document(item[1], item[2], item[3], item[4])
                 return
@@ -724,7 +760,9 @@ class Central:
                     {"command": "estado", "description": "Cómo van todos los PC"}, {"command": "pcs", "description": "PC conectados"},
                     {"command": "errores", "description": "Errores de la corrida"}, {"command": "faltantes", "description": "Casos sin HS/OGA"},
                     {"command": "excel", "description": "Pedir el Excel"}, {"command": "detener", "description": "Detener un PC"},
-                    {"command": "borrar", "description": "Quitar un PC de la lista"}, {"command": "renombrar", "description": "Cambiar el nombre de un PC"}, {"command": "cantidad", "description": "Descargas de cada PC (hoy, ayer, mes…)"}, {"command": "version", "description": "Versión del Armador en cada PC"},
+                    {"command": "borrar", "description": "Quitar un PC de la lista"}, {"command": "renombrar", "description": "Cambiar el nombre de un PC"}, {"command": "cantidad", "description": "Descargas de cada PC (hoy, ayer, mes…)"}, {"command": "log", "description": "Registro (log) de todos los PC"},
+                    {"command": "terminados", "description": "PC terminados (también los quitados)"}, {"command": "pendientes", "description": "Excel de casos por volver a cargar"},
+                    {"command": "reanudar", "description": "Retomar un PC donde quedó"}, {"command": "reiniciar", "description": "Reiniciar un PC pegado"}, {"command": "pantalla", "description": "Foto de la pantalla de un PC"}, {"command": "version", "description": "Versión del Armador en cada PC"},
                     {"command": "ayuda", "description": "Qué puedo preguntar"}]}, timeout=15)
             except ErrorTelegram:
                 pass
@@ -856,6 +894,8 @@ class Central:
             if huella2 and self.huellas2.get(nombre) != huella2:
                 self.huellas2[nombre] = huella2; self._sucio = True
             filas_desc = self._descargas_nuevas(pc, snap)
+            lote_log = snap.pop("log_lote", None) or []                 # no se guarda dentro de la foto del PC (solo en el log general)
+            filas_log, log_hasta = self._logs_nuevos(pc, snap, lote_log, ahora)
             volvio = pc.offline
             pc.snap, pc.last_seen, pc.version = snap, ahora, _txt(version, 20)
             if snap["running"]:
@@ -883,10 +923,94 @@ class Central:
                 pc.enviados[c["id"]] = c
             self._sucio = True
         self._guardar_descargas(filas_desc)
+        self._guardar_logs(filas_log)
         if probar:
             self.notificar(f"✅ Prueba desde «{nombre}»: la central recibe sus reportes ({len(self.chats())} chat(s) vinculado(s)).", forzar=True)
         return {"ok": True, "hora": ahora, "intervalo": self._intervalo_para(pc, snap),
+                "log_ok": True, "log_sesion": snap.get("log_sesion") or 0, "log_hasta": log_hasta,      # le dice al PC hasta qué línea del log ya quedó guardada
                 "comandos": [{"id": c["id"], "tipo": c["tipo"], "args": c["args"]} for c in cmds]}
+
+    # ── log general: las líneas importantes de todos los PC, con hora y nombre del PC (se pide con /log) ──
+    def _logs_nuevos(self, pc, snap, lote, ahora):
+        """(filas, hasta): las filas (pc, sesion, n, ts, nivel, msg) relevantes de este reporte y el número de línea más alto recibido
+        (el PC lo usa para saber qué ya no hace falta reenviar). Se llama con self.lock tomado."""
+        sesion, filas, hasta = _ent(snap.get("log_sesion")), [], None
+        if not sesion or not lote:
+            return filas, hasta
+        for e in lote:
+            n = e["n"]
+            hasta = n if hasta is None or n > hasta else hasta
+            if not _log_relevante(e["level"], e["msg"]):
+                continue
+            t = e["t"] if (e["t"] and 1.5e9 < e["t"] < ahora + 86400) else ahora
+            filas.append((pc.nombre, sesion, n, t, e["level"] or "info", e["msg"]))
+        return filas, hasta
+
+    def _guardar_logs(self, filas):
+        """Igual que las descargas: a la base en segundo plano (si no responde quedan en cola y se reintentan); sin base, en el archivo de la central."""
+        if not filas:
+            if self.almacen and self._log_pend and (self._log_hilo is None or not self._log_hilo.is_alive()):
+                self._log_hilo = threading.Thread(target=self._vaciar_logs, daemon=True)
+                self._log_hilo.start()
+            return
+        with self._log_lock:
+            if self.almacen:
+                self._log_pend.extend(filas)
+                del self._log_pend[:-MAX_LOG_MEM]
+                if self._log_hilo is None or not self._log_hilo.is_alive():
+                    self._log_hilo = threading.Thread(target=self._vaciar_logs, daemon=True)
+                    self._log_hilo.start()
+            else:
+                for f in filas:
+                    if f[:3] not in self._log_claves:
+                        self._log_claves.add(f[:3]); self.logs_mem.append(f)
+                lim = self.ahora() - LOG_DIAS * 86400
+                self.logs_mem[:] = [f for f in self.logs_mem if f[3] >= lim][-MAX_LOG_MEM:]
+                self._log_claves = {f[:3] for f in self.logs_mem}
+                self._sucio = True
+
+    def _vaciar_logs(self):
+        with self._log_lock:
+            lote = list(self._log_pend)
+        if not lote:
+            return
+        if self.almacen.insertar_logs(lote, LOG_DIAS):
+            with self._log_lock:
+                del self._log_pend[:len(lote)]
+        else:
+            self.log(f"No pude guardar {len(lote)} línea(s) del log general en la base ahora; se reintenta con el próximo reporte.", "warn")
+
+    def vaciar_logs_ya(self, timeout=6.0):
+        """Al apagarse la central: manda a la base lo que quedó en cola."""
+        h = self._log_hilo
+        if h is not None and h.is_alive():
+            h.join(timeout)
+        if self.almacen and self._log_pend:
+            self._vaciar_logs()
+
+    def _renombrar_logs_mem(self, viejo, nuevo):
+        with self._log_lock:
+            self._log_pend[:] = [(nuevo,) + tuple(f[1:]) if f[0] == viejo else f for f in self._log_pend]
+            self.logs_mem[:] = [(nuevo,) + tuple(f[1:]) if f[0] == viejo else f for f in self.logs_mem]
+            self._log_claves = {f[:3] for f in self.logs_mem}
+
+    def _filas_logs(self, desde, hasta):
+        """(ok, [(pc, ts, nivel, msg)]) del log general entre dos instantes (epoch)."""
+        extra = []
+        with self._log_lock:
+            pend = [(f[0], f[3], f[4], f[5]) for f in self._log_pend if (desde is None or f[3] >= desde) and (hasta is None or f[3] < hasta)]
+        if self.almacen:
+            ok, filas = self.almacen.leer_logs(desde, hasta, MAX_LOG_LINEAS)
+            if not ok:
+                return False, []
+            vistos = {(f[0], round(f[1], 3), f[3]) for f in filas}
+            extra = [f for f in pend if (f[0], round(f[1], 3), f[3]) not in vistos]       # lo que aún no llegó a la base
+            filas = filas + extra
+        else:
+            with self._log_lock:
+                filas = [(f[0], f[3], f[4], f[5]) for f in self.logs_mem if (desde is None or f[3] >= desde) and (hasta is None or f[3] < hasta)]
+        filas.sort(key=lambda f: f[1])
+        return True, filas[-MAX_LOG_LINEAS:]
 
     # ── control de descargas: cada descarga terminada de cada PC queda registrada (y se cuenta con /cantidad) ──
     def _descargas_nuevas(self, pc, snap):
@@ -989,6 +1113,312 @@ class Central:
                 if (desde is None or ts >= desde) and (hasta is None or ts < hasta):
                     a = agg.setdefault((pc_, cod, ips, res), [0, 0.0]); a[0] += 1; a[1] = max(a[1], ts)
         return True, [k + (v[0], v[1]) for k, v in agg.items()]
+
+    # ── terminados, pendientes, reanudar / reiniciar y foto de la pantalla ──
+    @staticmethod
+    def _texto_version_vieja(nombre) -> str:
+        return (f"🖥️ «{_nombre_corto(nombre)}» tiene una versión del Armador anterior a la 3.12 y todavía no sabe hacer esto. "
+                "Actualízalo (publica el release y espera a que se actualice) e inténtalo otra vez.")
+
+    @staticmethod
+    def _pend_y_err(s):
+        """(con error, pendientes): casos con error que no se completaron después, y casos de la lista que nadie ha hecho todavía."""
+        hechos = set(s.get("completadas") or [])
+        errs = {e["caso"] for e in s.get("errores") or [] if e.get("caso")} - hechos
+        pend = [c for c in (s.get("lista") or []) if c not in hechos and c not in errs]
+        return sorted(errs, key=_clave_natural), list(dict.fromkeys(pend))
+
+    def _un_pc(self, arg, verbo):
+        """(pc, mensaje): el PC al que se refiere el texto. Sin texto vale si hay uno solo. Si no, el mensaje explica qué falta."""
+        arg = str(arg or "").strip()
+        if arg:
+            cands = self._buscar_pcs(arg)
+            if not cands:
+                return None, f"No encontré ningún PC que coincida con «{arg}». Escribe /estado para ver la lista."
+            if len(cands) > 1:
+                return None, self._opciones(arg, cands)
+            return cands[0], ""
+        vis = self._visibles()
+        if len(vis) == 1:
+            return vis[0], ""
+        if not vis:
+            return None, "No hay ningún PC en la lista."
+        return None, f"Dime de qué PC, por ejemplo: /{verbo} {_codigo_pc(vis[0].nombre)}"
+
+    def _teclado_acciones(self, pc):
+        ident = _id_pc(pc.nombre)
+        marcha = self._estado_pc(pc) == "marcha"
+        fila = [{"text": "🔄 Reiniciar" if marcha else "▶️ Reanudar", "callback_data": f"pc:{'rr' if marcha else 'rz'}:{ident}"},
+                {"text": "🖼 Pantalla", "callback_data": f"pc:pt:{ident}"}]
+        return [fila, [{"text": "📋 Casos pendientes", "callback_data": f"pc:pe:{ident}"}]]
+
+    def _cmd_terminados(self):
+        """/terminados: los PC que ya terminaron, también los que se quitaron de /estado (se guardan 24 h)."""
+        self._purgar_ocultos()
+        ahora = self.ahora()
+        fin = [p for p in self._orden_pcs(self.pcs.values()) if p.snap is not None and self._estado_pc(p) in ("terminado", "sin_confirmar")]
+        if not fin:
+            return ("No hay PC terminados guardados. Los que terminan salen en /estado; cuando los quitas (con /borrar o solos a las 2 horas) "
+                    f"quedan aquí {OCULTOS_HORAS} horas.")
+        L, filas = [f"✅ PC terminados ({len(fin)}) — también los que ya quité de /estado (se guardan {OCULTOS_HORAS} h)"], []
+        for p in fin:
+            s = p.snap
+            err, pend = self._pend_y_err(s)
+            ref = s.get("fin_ts") or p.fin_visto or p.last_seen
+            cuando = ""
+            if ref:
+                dt = _local(ref)
+                cuando = " · terminó " + (dt.strftime("%H:%M") if dt.date() == _local(ahora).date() else dt.strftime("%d/%m %H:%M"))
+            falta = (f" · ❌ {len(err)} con error" if err else "") + (f" · ⏳ {len(pend)} sin hacer" if pend else "")
+            L.append(f"• {_nombre_corto(p.nombre)} — {s['ok']}/{s['total']} bien{falta}{cuando}" + (" · 🙈 oculto" if p.oculto else ""))
+            ident = _id_pc(p.nombre)
+            fila = []
+            if self._con_resultados(p):
+                fila.append({"text": "📎 Excel", "callback_data": f"pc:x:{ident}"})
+            if err or pend:
+                fila.append({"text": "📋 Pendientes", "callback_data": f"pc:pe:{ident}"})
+            fila.append({"text": "👁 Mostrar" if p.oculto else "🗑 Quitar", "callback_data": f"pc:{'m' if p.oculto else 'b'}:{ident}"})
+            filas.append([{"text": "🔎 " + _codigo_pc(p.nombre)[:14], "callback_data": f"pc:d:{ident}"}] + fila)
+        L.append("\n📎 Excel = el reporte de ese PC · 📋 Pendientes = Excel con los casos para volver a cargar · 👁 Mostrar = vuelve a salir en /estado · 🗑 Quitar = lo oculta.")
+        self._teclado_resp = filas[:12] or None
+        return "\n".join(L)
+
+    def _plantilla_central(self, chat, pc, aviso=""):
+        """Excel de casos para volver a cargar armado por la central con lo último que reportó el PC (solo números de caso)."""
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill
+        except Exception:
+            return "No puedo armar el Excel: falta el componente openpyxl en la central (revisa requirements.txt)."
+        s = self._snap_de(pc)
+        err, pend = self._pend_y_err(s)
+        if not err and not pend:
+            return f"«{_nombre_corto(pc.nombre)}» no tiene casos con error ni pendientes que volver a cargar."
+        motivos = {}
+        for e in s.get("errores") or []:
+            motivos[e["caso"]] = e.get("motivo", "")
+        wb = Workbook()
+        ws = wb.active; ws.title = "Plantilla"; ws.append(["Numero_Caso"])
+        for c in err + pend:
+            ws.append([int(c) if str(c).isdigit() else c])
+        if err:
+            w2 = wb.create_sheet("No descargados"); w2.append(["Numero_Caso", "Motivo"])
+            for c in err:
+                w2.append([int(c) if str(c).isdigit() else c, motivos.get(c, "")])
+        if pend:
+            w3 = wb.create_sheet("Pendientes"); w3.append(["Numero_Caso"])
+            for c in pend:
+                w3.append([int(c) if str(c).isdigit() else c])
+        for w in wb.worksheets:
+            for cel in w[1]:
+                cel.font = Font(bold=True, color="FFFFFF"); cel.fill = PatternFill("solid", fgColor="1B7F3B")
+            w.column_dimensions["A"].width = 16
+            if w.max_column > 1:
+                w.column_dimensions["B"].width = 90
+        import io
+        buf = io.BytesIO(); wb.save(buf)
+        nombre = f"casos_para_volver_a_cargar_{_codigo_pc(pc.nombre)}_{_local(self.ahora()).strftime('%Y%m%d_%H%M')}.xlsx"
+        pie = (f"📋 Casos para volver a cargar de «{_nombre_corto(pc.nombre)}»: ❌ {len(err)} no descargados · ⏳ {len(pend)} pendientes\n"
+               "Solo trae el número de caso (la ruta y la aseguradora hay que volver a ponerlas al cargarlo). Cárgalo en el Armador con «Elegir Excel»."
+               + (f"\n{aviso}" if aviso else ""))
+        self._enviar_doc(chat, nombre, buf.getvalue(), pie[:1000])
+        return ""
+
+    def _cmd_pendientes(self, chat, arg):
+        """/pendientes [PC]: Excel listo para volver a cargar con los casos que no se descargaron y los que quedaron pendientes."""
+        arg = str(arg or "").strip()
+        if arg and _norm(arg) not in ("todos", "todas", "todo"):
+            pc, msg = self._un_pc(arg, "pendientes")
+            if pc is None:
+                return msg
+            pcs = [pc]
+        else:
+            pcs = [p for p in self._orden_pcs(self.pcs.values()) if p.snap is not None and not p.oculto]
+        resumen, pedidos = [], 0
+        for p in pcs:
+            err, pend = self._pend_y_err(p.snap)
+            if not err and not pend:
+                if len(pcs) == 1:
+                    return f"«{_nombre_corto(p.nombre)}» no tiene casos con error ni pendientes: todo lo de su lista está hecho."
+                continue
+            linea = f"• {_nombre_corto(p.nombre)}: ❌ {len(err)} no descargados · ⏳ {len(pend)} pendientes"
+            if not p.offline and p.last_seen is not None and (p.version == "" or _version_tupla(p.version) >= (3, 12, 0, 0)):
+                self._encolar(p.nombre, "plantilla", chat)                      # el PC arma el Excel completo (con aseguradora y ruta)
+                linea += " — pidiéndolo al PC…"
+            else:
+                extra = self._plantilla_central(chat, p)                                # apagado o versión vieja: solo números de caso
+                linea += f" — {extra}" if extra else " — armado aquí con lo último que reportó (solo números de caso)"
+            resumen.append(linea); pedidos += 1
+        if not pedidos:
+            return "No hay casos con error ni pendientes en ningún PC."
+        return "📋 Casos para volver a cargar:\n" + "\n".join(resumen) + "\nTe llega un Excel por PC en unos segundos."
+
+    def _cmd_reanudar(self, chat, arg, tipo):
+        """/reanudar y /reiniciar: piden confirmación y luego mandan la orden al PC."""
+        verbo = "reanudar" if tipo == "reanudar" else "reiniciar"
+        pc, msg = self._un_pc(arg, verbo)
+        if pc is None:
+            return msg
+        est = self._estado_pc(pc)
+        s = self._snap_de(pc)
+        if pc.offline or est == "sin_reportar" or pc.last_seen is None:
+            return (f"«{_nombre_corto(pc.nombre)}» no está reportando ahora mismo, así que no le puedo mandar la orden. "
+                    "Hace falta que el PC esté encendido y con el Armador abierto.")
+        err, pend = self._pend_y_err(s)
+        if tipo == "reanudar":
+            if est == "marcha":
+                return f"«{_nombre_corto(pc.nombre)}» ya está trabajando. Si lo ves pegado, usa /reiniciar {_codigo_pc(pc.nombre)} (o mira su /pantalla)."
+            if est in ("terminado", "sin_confirmar") and not err and not pend:
+                return f"«{_nombre_corto(pc.nombre)}» ya terminó todos sus casos sin errores: no hay nada que retomar."
+        if est == "marcha":
+            n = self.f._num(s)
+            estado_txt = f"Va en el caso {s.get('caso_actual') or '?'} ({n['procesados']} de {s['total']})."
+        elif s["total"]:
+            n = self.f._num(s)
+            estado_txt = f"Quedó en {n['procesados']} de {s['total']}" + (f" (❌ {len(err)} con error)" if err else "") + "."
+        else:
+            estado_txt = "No veo una corrida cargada en el programa; si quedó una sesión guardada en el PC, la retomo."
+        if tipo == "reanudar":
+            titulo = f"▶️ ¿Retomar «{_nombre_corto(pc.nombre)}»?"
+            que = ("Sigue donde quedó: los casos ya terminados NO se tocan; solo se repite el que quedó a medias" + (" y se reintentan los que dieron error" if err else "") + ".")
+        else:
+            titulo = f"🔄 ¿Reiniciar «{_nombre_corto(pc.nombre)}»?"
+            que = "Corta con calma el caso que está haciendo (lo ya terminado queda guardado) y lo retoma enseguida desde ahí. Sirve cuando se quedó pegado."
+        self._pend_reanudar[chat] = (self.ahora(), pc.nombre, tipo)
+        self._teclado_resp = [[{"text": "✅ Sí, " + ("retomar" if tipo == "reanudar" else "reiniciar"), "callback_data": f"pc:ry:{_id_pc(pc.nombre)}"},
+                               {"text": "❌ Cancelar", "callback_data": f"pc:rn:{_id_pc(pc.nombre)}"}]]
+        return (f"{titulo}\n{estado_txt}\n{que}\n\n"
+                "⚠️ El robot empieza unos 10 segundos después de recibir la orden y moverá el mouse y el teclado de ese PC: "
+                "que nadie lo esté usando y que Esculapio esté abierto con la sesión iniciada. Si dudas, mira primero su /pantalla.\n"
+                "Pulsa un botón (tienes 2 minutos).")
+
+    def _ejecutar_reanudar(self, chat, nombre, tipo):
+        pc = self.pcs.get(nombre)
+        if pc is None or pc.snap is None or pc.offline:
+            return f"«{nombre}» ya no está reportando; no mandé nada."
+        self._encolar(nombre, tipo, chat)
+        self.log(f"Orden de {tipo} desde Telegram: {nombre}", "warn")
+        espera = self._intervalo_para(pc, pc.snap)
+        nota = (f"\n⏳ Ese PC estaba en reposo: consulta cada ~{max(1, round(espera / 60))} min, así que la orden puede tardar en llegar "
+                "(si pasan 5 minutos sin respuesta, te aviso que venció y no se hizo nada).") if espera > 30 else ""
+        return f"📨 Orden de {'retomar' if tipo == 'reanudar' else 'reiniciar'} enviada a «{_nombre_corto(nombre)}». Te aviso en cuanto la reciba." + nota
+
+    def _cmd_pantalla(self, chat, arg):
+        """/pantalla PC: foto de lo que se ve ahora en la pantalla de ese PC (solo cuando se pide)."""
+        pc, msg = self._un_pc(arg, "pantalla")
+        if pc is None:
+            return msg
+        if pc.offline or pc.last_seen is None or pc.snap is None:
+            return f"«{_nombre_corto(pc.nombre)}» no está reportando ahora mismo; no puedo ver su pantalla."
+        self._encolar(pc.nombre, "pantalla", chat)
+        return (f"🖼 Pidiendo la foto de la pantalla de «{_nombre_corto(pc.nombre)}»… llega en unos segundos.\n"
+                "(Solo se toma cuando tú la pides; puede mostrar datos de pacientes: no la reenvíes.)")
+
+    def _cmd_log(self, chat, arg):
+        """/log [hoy|ayer|semana|mes|2026-12-02|2/12] [PC] [detalle]: arma un archivo con el log de todos los PC (o de uno) y lo manda."""
+        ahora = self.ahora()
+        hoy = _local(ahora)
+        dia0 = lambda dt: dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        ini_hoy, un_dia = dia0(hoy), timedelta(days=1)
+        texto = " ".join(str(arg).replace(",", " ").split())
+        desde, hasta, titulo = ini_hoy, ini_hoy + un_dia, f"hoy ({ini_hoy.strftime('%d/%m')})"
+        m = re.search(r"\b(20\d\d)-(\d{1,2})-(\d{1,2})\b", texto)
+        m2 = None if m else re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", texto)
+        fecha = None
+        try:
+            if m:
+                fecha = ini_hoy.replace(year=int(m.group(1)), month=int(m.group(2)), day=int(m.group(3)))
+                texto = texto.replace(m.group(0), " ")
+            elif m2:
+                anio = int(m2.group(3)) if m2.group(3) else hoy.year
+                anio += 2000 if anio < 100 else 0
+                fecha = ini_hoy.replace(year=anio, month=int(m2.group(2)), day=int(m2.group(1)))
+                if not m2.group(3) and fecha > ini_hoy:
+                    fecha = fecha.replace(year=anio - 1)
+                texto = texto.replace(m2.group(0), " ")
+        except ValueError:
+            return "Esa fecha no existe. Usa el formato 2026-12-02 o 2/12."
+        resto, detalle, hecho = [], False, False
+        for w in _norm(texto).split():
+            if w == "hoy":
+                hecho = True
+            elif w == "ayer":
+                desde, hasta, titulo = ini_hoy - un_dia, ini_hoy, f"ayer ({(ini_hoy - un_dia).strftime('%d/%m')})"; hecho = True
+            elif w in ("semana", "7dias", "semanal"):
+                desde, hasta, titulo = ini_hoy - 6 * un_dia, ini_hoy + un_dia, "los últimos 7 días"; hecho = True
+            elif w in ("mes", "mensual"):
+                desde, hasta, titulo = ini_hoy.replace(day=1), ini_hoy + un_dia, f"{hoy.strftime('%m/%Y')} (mes)"; hecho = True
+            elif w in ("detalle", "detallado", "completo", "ultimas", "ultimo", "vivo", "tecnico"):
+                detalle = True
+            elif w in ("de", "del", "la", "el", "pc", "pcs", "log", "logs", "registro", "todos", "todas"):
+                continue
+            else:
+                resto.append(w)
+        if fecha is not None and not hecho:
+            desde, hasta, titulo = fecha, fecha + un_dia, fecha.strftime("%d/%m/%Y")
+        filtro = " ".join(resto)
+        marca = _local(ahora).strftime("%Y%m%d_%H%M")
+        if detalle:
+            if not filtro:
+                return "Dime de qué PC quieres el detalle, por ejemplo: /log SNET018 detalle"
+            cands = self._buscar_pcs(filtro)
+            if not cands:
+                return f"No encontré ningún PC que coincida con «{filtro}». Escribe /estado para ver todos."
+            if len(cands) > 1:
+                return self._opciones(filtro, cands)
+            pc = cands[0]
+            lineas = (pc.snap or {}).get("logs") or []
+            if not lineas:
+                return f"«{_nombre_corto(pc.nombre)}» todavía no me ha mandado líneas de su registro."
+            ic = {"ok": "✅", "warn": "⚠️", "error": "❌"}
+            L = [f"REGISTRO CON TODO EL DETALLE — {pc.nombre}",
+                 f"Son las últimas {len(lineas)} líneas que el PC me reportó (hora del PC; el día no viene en cada línea). Pedido el {_local(ahora).strftime('%d/%m/%Y %H:%M')}.",
+                 "=" * 60]
+            L += [f"{e['ts']}  {ic.get(e['level'], '•')} {e['msg']}" for e in lineas]
+            self._enviar_doc(chat, f"Log_detalle_{_codigo_pc(pc.nombre)}_{marca}.txt", ("\ufeff" + "\r\n".join(L) + "\r\n").encode("utf-8"),
+                             f"📄 Últimas {len(lineas)} líneas con todo el detalle de {_nombre_corto(pc.nombre)}")
+            return f"📄 Armé las últimas {len(lineas)} líneas con todo el detalle de «{_nombre_corto(pc.nombre)}». Te llega en unos segundos."
+        self.vaciar_logs_ya(3)
+        ok, filas = self._filas_logs(desde.timestamp(), hasta.timestamp())
+        if not ok:
+            return "No pude leer el registro de la base de datos ahora (no responde). Inténtalo de nuevo en un momento."
+        if filtro:
+            q = filtro
+            filas = [f for f in filas if q in _norm(f[0]) or q == _norm(_codigo_pc(f[0]))]
+            if not filas:
+                return f"No encontré registro de «{filtro.upper()}» en {titulo}."
+        if not filas:
+            return (f"No hay registro guardado en {titulo}. Solo guardo las líneas de los PC con el Armador 3.12 o más nuevo, "
+                    f"y los últimos {LOG_DIAS} días.")
+        por_pc = {}
+        for pc_, ts, nivel, msg in filas:
+            d = por_pc.setdefault(pc_, {"n": 0, "warn": 0, "error": 0})
+            d["n"] += 1
+            if nivel in ("warn", "error"):
+                d[nivel] += 1
+        un_dia_solo = (hasta - desde) <= un_dia
+        ic = {"ok": "✅", "warn": "⚠️", "error": "❌"}
+        una = len(por_pc) == 1
+        L = [("REGISTRO (LOG) DE " + (next(iter(por_pc)) if una else "TODOS LOS PC") + f" — {titulo}"),
+             f"Armado el {_local(ahora).strftime('%d/%m/%Y %H:%M')} (hora de Colombia) · {len(filas)} líneas · {len(por_pc)} PC",
+             "Solo están las líneas importantes (inicio y fin de cada caso, avisos, errores y resultados), no todo el detalle técnico.",
+             "-" * 60]
+        for nom in sorted(por_pc, key=_clave_natural):
+            d = por_pc[nom]
+            L.append(f"  {nom}: {d['n']} líneas" + (f" · ⚠️ {d['warn']} aviso{'s' if d['warn'] != 1 else ''}" if d["warn"] else "") + (f" · ❌ {d['error']} error{'es' if d['error'] != 1 else ''}" if d["error"] else ""))
+        L.append("=" * 60)
+        for pc_, ts, nivel, msg in filas:
+            dt = _local(ts)
+            hora = dt.strftime("%H:%M:%S") if un_dia_solo else dt.strftime("%d/%m %H:%M:%S")
+            ya_icono = msg.lstrip()[:1] in ("⚠", "✅", "❌", "⛔", "✔", "📄", "📎")
+            L.append(f"{hora}  " + ("" if una else f"[{pc_}]  ") + ("" if ya_icono else f"{ic.get(nivel, '•')} ") + msg)
+        cuerpo = ("\ufeff" + "\r\n".join(L) + "\r\n").encode("utf-8")
+        nom_arch = f"Log_{_codigo_pc(next(iter(por_pc))) if una else 'todos_los_PC'}_{marca}.txt"
+        tw, te = sum(d["warn"] for d in por_pc.values()), sum(d["error"] for d in por_pc.values())
+        resumen = (f"{len(filas)} línea{'s' if len(filas) != 1 else ''} de {len(por_pc)} PC" + (f" · ⚠️ {tw} aviso{'s' if tw != 1 else ''}" if tw else "")
+                   + (f" · ❌ {te} error{'es' if te != 1 else ''}" if te else ""))
+        self._enviar_doc(chat, nom_arch, cuerpo, f"📄 Registro de {titulo}: {resumen}"[:1000])
+        return f"📄 Armé el registro de {titulo}: {resumen}. Te llega en unos segundos."
 
     def _cmd_cantidad(self, arg):
         """/cantidad [hoy|ayer|semana|mes|total|2026-12-02|2/12] [ips] [PC]: cuántas descargas hizo cada PC (usuario)."""
@@ -1195,6 +1625,59 @@ class Central:
                 txt = f"📁 Caso {caso}: no encontré su carpeta en el disco de «{nombre}»."
             for chat in chats:
                 self._enviar(chat, txt)
+        elif tipo == "pantalla":
+            desconocida = "desconocida" in _txt(datos.get("mensaje"), 80)
+            if ok and archivo_b64:
+                try:
+                    raw = base64.b64decode(archivo_b64, validate=True)
+                except Exception:
+                    raw = b""
+                hora = _local(self.ahora()).strftime("%H:%M:%S")
+                for chat in chats:
+                    if raw:
+                        self._enviar_foto(chat, _txt(nombre_archivo, 80) or "pantalla.jpg", raw, f"🖼 Pantalla de «{_nombre_corto(nombre)}» a las {hora}")
+                    else:
+                        self._enviar(chat, f"🖥️ {nombre}: la foto llegó dañada. Pídela otra vez con /pantalla.")
+            else:
+                for chat in chats:
+                    self._enviar(chat, self._texto_version_vieja(nombre) if desconocida else f"🖥️ {nombre}: {_txt(datos.get('mensaje'), 200) or 'no pude tomar la foto.'}")
+        elif tipo == "plantilla":
+            desconocida = "desconocida" in _txt(datos.get("mensaje"), 80)
+            if ok and archivo_b64:
+                try:
+                    raw = base64.b64decode(archivo_b64, validate=True)
+                except Exception:
+                    raw = b""
+                nd, pe, cf = _ent(datos.get("no_descargados")), _ent(datos.get("pendientes")), _ent(datos.get("con_faltantes"))
+                pie = (f"📋 Casos para volver a cargar de «{_nombre_corto(nombre)}»: ❌ {nd} no descargado{'s' if nd != 1 else ''} · ⏳ {pe} pendiente{'s' if pe != 1 else ''}"
+                       + (f"\n(Hoja aparte «Con faltantes»: {cf} caso{"s" if cf != 1 else ""} descargado{"s" if cf != 1 else ""} al que{"s" if cf != 1 else ""} le{"s" if cf != 1 else ""} faltan soportes; no está{"n" if cf != 1 else ""} en la plantilla.)" if cf else "")
+                       + "\nCárgalo en el Armador con «Elegir Excel»: la primera hoja es la plantilla.")
+                for chat in chats:
+                    if raw:
+                        self._enviar_doc(chat, _txt(nombre_archivo, 80) or "casos_para_volver_a_cargar.xlsx", raw, pie[:1000])
+                    else:
+                        self._enviar(chat, f"🖥️ {nombre}: el Excel llegó dañado. Pídelo otra vez con /pendientes.")
+            elif desconocida:                                      # Armador anterior a 3.12: la central lo arma con lo último que reportó (solo números de caso)
+                pc = self.pcs.get(nombre)
+                for chat in chats:
+                    texto = (self._plantilla_central(chat, pc, aviso="Ese PC tiene una versión anterior del Armador, así que armé el Excel solo con los números de caso.")
+                             if pc else f"🖥️ {nombre}: ya no está en la lista.")
+                    if texto:
+                        self._enviar(chat, texto)
+            else:
+                for chat in chats:
+                    self._enviar(chat, f"🖥️ {_nombre_corto(nombre)}: {_txt(datos.get('mensaje'), 200) or 'no hay casos que volver a cargar.'}")
+        elif tipo in ("reanudar", "reiniciar"):
+            desconocida = "desconocida" in _txt(datos.get("mensaje"), 80)
+            for chat in chats:
+                if ok:
+                    self._enviar(chat, f"{'▶️' if tipo == 'reanudar' else '🔄'} «{_nombre_corto(nombre)}»: {_txt(datos.get('mensaje'), 200)}\n"
+                                       "Mira cómo va con /estado (avisa cuando arranque).")
+                elif desconocida:
+                    self._enviar(chat, self._texto_version_vieja(nombre))
+                else:
+                    self._enviar(chat, f"⚠️ «{_nombre_corto(nombre)}» no pudo: {_txt(datos.get('mensaje'), 200) or 'no se pudo ejecutar la orden.'}\n"
+                                       "Si hace falta, mira su pantalla con /pantalla.")
         elif tipo == "detener":
             for chat in chats:
                 self._enviar(chat, f"🛑 «{nombre}» recibió la orden de detener. El caso en curso se corta y el progreso queda guardado para reanudar." if ok
@@ -1244,7 +1727,7 @@ class Central:
             contestar("No autorizado")
             return
         datos = str(cb.get("data") or "")
-        mp = re.fullmatch(r"pc:(d|x|s|y|n|xa|b):([0-9a-f]{6}|todos)", datos)
+        mp = re.fullmatch(r"pc:(d|x|s|y|n|xa|b|m|pe|rz|rr|pt|ry|rn):([0-9a-f]{6}|todos)", datos)
         if mp:
             self._boton_pc(chat, msg_id, mp.group(1), mp.group(2), contestar)
             return
@@ -1272,6 +1755,22 @@ class Central:
             if pc:
                 self._enviar(chat, self._cmd_borrar(chat, pc.nombre))
             return
+        if accion in ("ry", "rn"):                                 # respuesta a «¿retomar / reiniciar?»
+            try:
+                self.api.quitar_botones(chat, msg_id)
+            except Exception:
+                pass
+            pend = self._pend_reanudar.pop(chat, None)
+            if accion == "rn":
+                contestar("Cancelado")
+                self._enviar(chat, "👍 Listo, no toco ese PC.")
+            elif pend and self.ahora() - pend[0] < 120 and _id_pc(pend[1]) == ident:
+                contestar("Enviando la orden…")
+                self._enviar(chat, self._ejecutar_reanudar(chat, pend[1], pend[2]))
+            else:
+                contestar("Venció")
+                self._enviar(chat, "⌛ Esa confirmación ya venció. Pídelo otra vez.")
+            return
         if accion in ("y", "n"):                                   # respuesta a «¿detener?»
             try:
                 self.api.quitar_botones(chat, msg_id)
@@ -1292,9 +1791,28 @@ class Central:
             contestar("Ese PC ya no está en la lista")
             self._enviar(chat, "Ese PC ya no está en la lista. Escribe /estado para ver los actuales.")
             return
-        if accion == "d":
+        if accion == "m":                                          # 👁 Mostrar un terminado que estaba oculto
+            contestar("Mostrando…")
+            with self.lock:
+                pc.oculto, pc.mostrar_hasta = False, self.ahora() + 2 * 3600
+                self._sucio = True
+            self._enviar(chat, f"👁 «{_nombre_corto(pc.nombre)}» vuelve a salir en /estado (se quita solo otra vez en 2 horas).")
+        elif accion in ("rz", "rr"):
             contestar()
-            self._enviar(chat, self._estado_uno(pc.nombre))
+            self._teclado_resp = None
+            self._enviar(chat, self._cmd_reanudar(chat, pc.nombre, "reanudar" if accion == "rz" else "reiniciar"), self._teclado_resp)
+            self._teclado_resp = None
+        elif accion == "pt":
+            contestar("Pidiendo la foto…")
+            self._enviar(chat, self._cmd_pantalla(chat, pc.nombre))
+        elif accion == "pe":
+            contestar("Armando los casos pendientes…")
+            self._enviar(chat, self._cmd_pendientes(chat, pc.nombre))
+        elif accion == "d":
+            contestar()
+            self._teclado_resp = None
+            self._enviar(chat, self._estado_uno(pc.nombre), self._teclado_resp)
+            self._teclado_resp = None
         elif accion == "x":
             contestar("Pidiendo el Excel…")
             self._enviar(chat, self._r_excel(chat, [pc]))
@@ -1424,6 +1942,21 @@ class Central:
             return self._cmd_renombrar(arg)
         if cmd in ("cantidad", "consulta", "descargas", "porusuario", "usuarios", "cantidades"):
             return self._cmd_cantidad(arg)
+        if cmd in ("log", "logs", "registro", "bitacora"):
+            return self._cmd_log(chat, arg)
+        if cmd in ("terminados", "finalizados", "listos", "terminado"):
+            return self._cmd_terminados()
+        if cmd in ("pendientes", "pendiente", "reintentar", "fallidos"):
+            return self._cmd_pendientes(chat, arg)
+        if cmd in ("quedan", "faltan", "listapendientes"):                 # la lista de números en el chat que antes daba /pendientes
+            targets, explicit = self._objetivos(n_arg)
+            return self._intencion(chat, "pendientes", targets, explicit)
+        if cmd in ("reanudar", "retomar", "continuar"):
+            return self._cmd_reanudar(chat, arg, "reanudar")
+        if cmd in ("reiniciar", "reinicia"):
+            return self._cmd_reanudar(chat, arg, "reiniciar")
+        if cmd in ("pantalla", "foto", "captura"):
+            return self._cmd_pantalla(chat, arg)
         if cmd == "avisos":
             a = arg.lower().strip()
             if a.isdigit() and a != "0":                          # /avisos 20 → tope de avisos de «sin reportar» por PC
@@ -1673,6 +2206,8 @@ class Central:
             return self._opciones(arg, cands)
         pc = cands[0]
         est = self._estado_pc(pc)
+        if not pc.offline and pc.last_seen is not None and pc.snap is not None:
+            self._teclado_resp = self._teclado_acciones(pc)                # ▶️ Reanudar / 🔄 Reiniciar · 🖼 Pantalla · 📋 Casos pendientes
         s = self._snap_de(pc)
         n = self.f._num(s)
         ahora = self.ahora()
@@ -1711,11 +2246,25 @@ class Central:
         si no, se olvida del todo."""
         with self.lock:
             en_linea = (not pc.offline) and pc.last_seen is not None and (self.ahora() - pc.last_seen) < 120 and pc.snap is not None
-            if en_linea:
+            terminado = pc.snap is not None and self._estado_pc(pc) in ("terminado", "sin_confirmar")
+            if en_linea or terminado:                              # un terminado se guarda oculto (24 h) para poder verlo con /terminados
                 pc.oculto, pc.oculto_firma = True, pc.snap.get("inicio_ts")
+                pc.mostrar_hasta = 0.0
             else:
                 self.pcs.pop(pc.nombre, None)
             self._sucio = True
+
+    def _purgar_ocultos(self):
+        """Los terminados que se quitaron de la lista se guardan OCULTOS_HORAS horas; después se olvidan (si el PC sigue reportando, no)."""
+        ahora = self.ahora()
+        with self.lock:
+            for n, pc in list(self.pcs.items()):
+                if not pc.oculto or pc.snap is None:
+                    continue
+                ref = pc.snap.get("fin_ts") or pc.last_seen or 0
+                en_linea = (not pc.offline) and pc.last_seen is not None and ahora - pc.last_seen < 600
+                if not en_linea and ahora - ref > OCULTOS_HORAS * 3600:
+                    self.pcs.pop(n, None); self._sucio = True
 
     def _ejecutar_borrado(self, nombres):
         borrados, en_marcha = [], []
@@ -1797,6 +2346,8 @@ class Central:
             self._sucio = True
         base = ""
         self._esperar_descargas(6)
+        self.vaciar_logs_ya(6)
+        self._renombrar_logs_mem(viejo, nuevo)
         if self.almacen and not self.almacen.renombrar_pc(viejo, nuevo):
             base = "\n⚠️ No pude cambiarlo en la base de datos ahora (no responde); el cambio quedó guardado en la central y se reintenta al guardar."
         self._guardar(forzar=True)
@@ -1932,6 +2483,10 @@ class Central:
                 "/borrar NOMBRE — quita solo ese PC (un PC en marcha nunca se borra). También sirve /eliminar, y cada PC tiene su botón 🗑 Borrar\n"
                 "/renombrar CODIGO NOMBRE NUEVO — cambia cómo se llama un PC, ej.: /renombrar SNET107 SNET107 - Victor (sin tocar el ejecutable ni la base)\n"
                 "/cantidad — cuántas descargas hizo cada PC hoy; también /cantidad ayer · semana · mes · total · 2026-12-02 · ips (por empresa) · /cantidad SNET018 (un PC). Alias: /consulta\n"
+                "/log — el registro (log) de todos los PC de hoy en un archivo, con la hora y el nombre de cada PC; también /log ayer · semana · 2026-12-02 · /log SNET018 (solo ese PC) · /log SNET018 detalle (las últimas líneas con todo el detalle)\n"
+                "/terminados — los PC que ya terminaron, también los que quité de /estado (se guardan 24 h); con botones para ver su Excel, mostrarlos o quitarlos\n"
+                "/pendientes — un Excel por PC con los casos que NO se descargaron y los que quedaron pendientes, listo para volver a cargar en el Armador; /pendientes SNET018 (un PC). Para ver los números en el chat: /quedan\n"
+                "/reanudar SNET018 — retoma ese PC donde quedó (sin tocar lo ya hecho) · /reiniciar SNET018 — corta el caso en curso y lo retoma · /pantalla SNET018 — foto de su pantalla ahora mismo\n"
                 "/olvidar NOMBRE COMPLETO — saca un PC de la lista y te da el comando para borrarlo de la base de datos\n"
                 "/excel todos — un solo Excel con los resultados de todos los PC\n"
                 "/silencio — horario de silencio de noche (solo avisos graves); /silencio 22 6 · /silencio off\n"
@@ -2058,19 +2613,19 @@ class Central:
         off = [p for p in con if p.offline]
         con = [p for p in con if not p.offline]
         if not con:
-            return "Ese PC no está reportando ahora mismo (" + ", ".join(p.nombre for p in off) + "); no puedo pedirle el Excel."
+            return self._r_excel_todos(chat, solo=off)             # apagado: la central arma el Excel con lo último que reportó
         for p in con:
             self._encolar(p.nombre, "excel", chat)
         return f"📎 Pidiendo el Excel a {', '.join('«' + p.nombre + '»' for p in con)}… te llega en unos segundos."
 
-    def _r_excel_todos(self, chat):
+    def _r_excel_todos(self, chat, solo=None):
         """Un solo Excel con los resultados de TODOS los PC (columna «PC»), armado con lo último que reportó cada uno."""
         try:
             from openpyxl import Workbook
             from openpyxl.styles import Alignment, Font, PatternFill
         except Exception:
             return "No puedo armar el Excel unido: falta el componente openpyxl en la central (revisa requirements.txt)."
-        pcs = [p for p in self._orden_pcs(self.pcs.values()) if self._con_resultados(p)]
+        pcs = [p for p in self._orden_pcs(self.pcs.values()) if self._con_resultados(p) and (solo is None or p in solo)]
         if not pcs:
             return "Todavía no hay resultados en ningún PC para armar el Excel."
         wb = Workbook()
@@ -2226,6 +2781,7 @@ class Central:
                 self._tick_pc(pc)
                 self._ocultar_terminado(pc, ahora)
         self._vencer_ordenes(pcs, ahora)
+        self._purgar_ocultos()
         latido = int(self.cfg.get("latido_minutos") or 0)
         marcha = [p for p in pcs if p.snap and p.snap["running"] and not p.offline]
         if marcha and latido and ahora - self._t_msg >= latido * 60 and not self._en_silencio():
@@ -2376,6 +2932,8 @@ class Central:
         Queda oculto (no borrado): reaparece solo cuando arranca una corrida nueva, igual que con /borrar.
         No toca a los 🏁 «completó sin confirmar», ⚠️ sin reportar, ⏸️ detenidos ni 💤 en reposo."""
         limite = int(self.cfg.get("ocultar_terminados_min", OCULTAR_TERMINADOS_MIN) or 0) * 60
+        if self.ahora() < pc.mostrar_hasta:
+            return
         if limite <= 0 or pc.oculto or pc.snap is None or self._estado_pc(pc) != "terminado":
             if pc.snap is None or pc.oculto or self._estado_pc(pc) != "terminado":
                 pc.fin_visto = None
@@ -2394,14 +2952,17 @@ class Central:
     def _vencer_ordenes(self, pcs, ahora):
         """Órdenes que el PC nunca recogió o nunca contestó (apagado, sin internet): avisa y las descarta."""
         for pc in pcs:
-            vencidas = [c for c in pc.cmds if ahora - c["t"] > 120] + [c for c in pc.enviados.values() if ahora - c["entregado"] > 120]
+            vence = lambda c: ORDEN_VENCE_S.get(c["tipo"], 120)
+            vencidas = [c for c in pc.cmds if ahora - c["t"] > vence(c)] + [c for c in pc.enviados.values() if ahora - c["entregado"] > vence(c)]
             for c in vencidas:
                 if c in pc.cmds:
                     pc.cmds.remove(c)
                 pc.enviados.pop(c["id"], None)
                 chats = [c["chat"]] if c.get("chat") is not None else self.chats()
                 for chat in chats:
-                    self._enviar(chat, f"⌛ «{pc.nombre}» no respondió a la orden «{c['tipo']}» (¿sin conexión o con el programa cerrado?).")
+                    nombre_orden = {"reanudar": "retomar", "reiniciar": "reiniciar", "pantalla": "foto de pantalla", "plantilla": "casos pendientes"}.get(c["tipo"], c["tipo"])
+                    self._enviar(chat, f"⌛ «{pc.nombre}» no respondió a la orden «{nombre_orden}» (¿sin conexión o con el programa cerrado?). "
+                                       "No se hizo nada en ese PC; pídelo otra vez cuando vuelva a reportar.")
 
     @staticmethod
     def _corriendo(pc) -> bool:
@@ -2590,10 +3151,10 @@ class Central:
             av["n_stall"] = av.get("n_stall", 0) + 1
             if av["n_stall"] >= tope_av:
                 self.notificar(p + f"🚨 ÚLTIMO AVISO: lleva {_fmt_dur(ahora - av['t_act'])} sin avance (caso {caso}). "
-                               "Por favor revisar este proceso. No mando más avisos de este PC mientras siga igual.", grave=True)
+                               "Por favor revisar este proceso. No mando más avisos de este PC mientras siga igual.", grave=True, botones=self._teclado_acciones(pc))
             else:
                 self.notificar(p + f"🚨 {sigue}sin avance hace {_fmt_dur(ahora - av['t_act'])} (caso {caso}, {etapa_desde_logs(logs)}).\n"
-                               f"Último mensaje: «{ultimo}». Puede haberse trabado o perdido el foco: revisa ese PC.", grave=True)
+                               f"Último mensaje: «{ultimo}». Puede haberse trabado o perdido el foco: revisa ese PC.", grave=True, botones=self._teclado_acciones(pc))
             return
 
         tope = int(self.cfg.get("alerta_caso_minutos") or 0)

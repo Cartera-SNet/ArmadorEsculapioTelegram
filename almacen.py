@@ -41,6 +41,11 @@ class AlmacenPg:
                           resultado TEXT NOT NULL DEFAULT 'ok', ts TIMESTAMPTZ NOT NULL,
                           PRIMARY KEY (pc, caso, ts, resultado))""")
         con.execute("CREATE INDEX IF NOT EXISTS descargas_ts ON descargas (ts)")
+        con.execute("""CREATE TABLE IF NOT EXISTS log_pc (
+                          pc TEXT NOT NULL, sesion BIGINT NOT NULL, n INTEGER NOT NULL, ts TIMESTAMPTZ NOT NULL,
+                          nivel TEXT NOT NULL DEFAULT 'info', msg TEXT NOT NULL DEFAULT '',
+                          PRIMARY KEY (pc, sesion, n))""")
+        con.execute("CREATE INDEX IF NOT EXISTS log_pc_ts ON log_pc (ts)")
         self.listo = True
 
     def _con_reintentos(self, fn, intentos=3):
@@ -117,6 +122,41 @@ class AlmacenPg:
             return [(a, b, c, d, int(e), float(g)) for a, b, c, d, e, g in con.execute(q, par).fetchall()]
         return self._con_reintentos(f)
 
+    # ── log general: las líneas importantes de todos los PC, con la hora y el nombre del PC ──
+    def insertar_logs(self, filas, dias=30):
+        """filas: [(pc, sesion, n, ts_epoch, nivel, msg)]. Lo que ya estaba (mismo PC, sesión y número) se ignora.
+        De vez en cuando (cada 6 horas) borra lo que tiene más de «dias» días. Devuelve ok."""
+        if not filas:
+            return True
+        limpiar = (time.time() - getattr(self, "_ult_limpieza_log", 0)) > 6 * 3600
+        def f(con):
+            with con.transaction():
+                for pc, sesion, n, ts, nivel, msg in filas:
+                    con.execute("""INSERT INTO log_pc (pc, sesion, n, ts, nivel, msg) VALUES (%s, %s, %s, to_timestamp(%s), %s, %s)
+                                   ON CONFLICT DO NOTHING""", (pc, sesion, n, ts, nivel, msg))
+            if limpiar and dias:
+                con.execute("DELETE FROM log_pc WHERE ts < now() - make_interval(days => %s)", (int(dias),))
+        with self._mutex:
+            ok, _ = self._con_reintentos(f)
+        if ok and limpiar:
+            self._ult_limpieza_log = time.time()
+        return ok
+
+    def leer_logs(self, desde=None, hasta=None, limite=30000):
+        """(ok, [(pc, ts_epoch, nivel, msg)]) entre dos instantes (epoch), del más viejo al más nuevo. Si hay más de «limite», quedan los más nuevos."""
+        def f(con):
+            cond, par = [], []
+            if desde is not None:
+                cond.append("ts >= to_timestamp(%s)"); par.append(desde)
+            if hasta is not None:
+                cond.append("ts < to_timestamp(%s)"); par.append(hasta)
+            q = ("SELECT pc, EXTRACT(EPOCH FROM ts), nivel, msg FROM log_pc" + (" WHERE " + " AND ".join(cond) if cond else "")
+                 + " ORDER BY ts DESC, n DESC LIMIT %s")
+            filas = [(a, float(b), c, d) for a, b, c, d in con.execute(q, par + [int(limite)]).fetchall()]
+            filas.reverse()
+            return filas
+        return self._con_reintentos(f)
+
     def renombrar_pc(self, viejo, nuevo):
         """Cambia el nombre de un PC en pcs_registrados y versiones_pc (si el nombre nuevo ya existía, se funde con él). Devuelve ok."""
         def f(con):
@@ -131,6 +171,9 @@ class AlmacenPg:
                 con.execute("""INSERT INTO descargas (pc, caso, codigo, ips, resultado, ts)
                                SELECT %s, caso, codigo, ips, resultado, ts FROM descargas WHERE pc = %s ON CONFLICT DO NOTHING""", (nuevo, viejo))
                 con.execute("DELETE FROM descargas WHERE pc = %s", (viejo,))     # las descargas pasan al nombre nuevo
+                con.execute("""INSERT INTO log_pc (pc, sesion, n, ts, nivel, msg)
+                               SELECT %s, sesion, n, ts, nivel, msg FROM log_pc WHERE pc = %s ON CONFLICT DO NOTHING""", (nuevo, viejo))
+                con.execute("DELETE FROM log_pc WHERE pc = %s", (viejo,))        # el log también pasa al nombre nuevo
                 return True
         with self._mutex:
             ok, _ = self._con_reintentos(f)

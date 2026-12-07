@@ -8,7 +8,7 @@ preguntas sirven solo si quieres consultar algo.
 
 ## ⚠️ IMPORTANTE: cómo publicar esta versión (2.11) en Railway
 
-**Qué cambia en 2.11:** nuevo comando **`/log`**: te manda en un archivo el **registro (log) de todos los PC** juntos, con la hora y el nombre de cada PC, para no pedírselo a cada uno. La central guarda las líneas importantes en una tabla nueva de Neon (`log_pc`; se crea sola, no hay que correr SQL) y borra sola lo de más de 30 días. **Para que un PC aparezca hay que publicar también el Armador 3.12** (los PC con Armador anterior siguen funcionando igual, pero no entran al log general). **También en 2.11:** `/terminados`, `/pendientes` (Excel para volver a cargar), `/reanudar`, `/reiniciar` y `/pantalla` (ver «Novedades de la versión 2.11 (parte 2)»). **Orden: primero el bot (git push), después el release del Armador 3.12.** Ver «Novedades de la versión 2.11».
+**Qué cambia en 2.11:** nuevo comando **`/log`**: te manda en un archivo el **registro (log) de todos los PC** juntos, con la hora y el nombre de cada PC, para no pedírselo a cada uno. La central guarda las líneas importantes en una tabla nueva de Neon (`log_pc`; se crea sola, no hay que correr SQL) y borra sola lo de más de 30 días. **Para que un PC aparezca hay que publicar también el Armador 3.14** (los PC con Armador anterior siguen funcionando igual, pero no entran al log general). **También en 2.11:** `/terminados`, `/pendientes` (Excel para volver a cargar), `/reanudar`, `/reiniciar` y `/pantalla` (ver «Novedades de la versión 2.11 (parte 2)»). **Orden: primero el bot (git push), después el release del Armador 3.14.** Ver «Novedades de la versión 2.11».
 **Qué cambió en 2.10 (cambio chico):** el «⏳ Termina en ~…» de `/estado` y de los avisos ahora usa el **tiempo restante preciso del Armador 3.8** (con su ritmo real, sin contar los casos que ya venían terminados ni las pausas). Un número de caso **repetido** en el archivo ya no se cuenta dos veces en «quedan ~N casos». Con un Armador anterior a 3.8 todo sigue como antes. Ver «Novedades de la versión 2.10».
 **Orden: primero el bot (git push), después el release del Armador 3.8.**
 
@@ -106,15 +106,15 @@ tener un **Volume** (disco permanente) montado en `/data`:
 **Qué se guarda:** las líneas importantes — cuándo inició y terminó cada sesión, cada caso que empezó (`[3/50] Procesando …`), los **avisos ⚠️, errores ❌ y éxitos ✅**, los resultados finales y la parada por Telegram. Los pasos mecánicos del robot (clics, esperas, «Navegando a Soportes»…) **no** se guardan, para que el registro sea corto y fácil de leer; para verlos usa `/log SNET018 detalle`.
 **Cuánto tiempo:** 30 días; lo más viejo se borra solo. El archivo trae al inicio un resumen por PC (cuántas líneas, avisos y errores).
 
-**Cómo llega al bot:** el Armador 3.12 numera cada línea de su registro y se la manda a la central junto con su reporte de siempre. Si el PC pierde internet, **guarda las líneas y las manda cuando vuelve** (nada se pierde), y la central ignora las repetidas. La central las guarda en Neon (tabla `log_pc`); si Neon no responde las deja en cola y las reintenta. Sin Neon se guardan en el archivo de la central.
+**Cómo llega al bot:** el Armador 3.14 numera cada línea de su registro y se la manda a la central junto con su reporte de siempre. Si el PC pierde internet, **guarda las líneas y las manda cuando vuelve** (nada se pierde), y la central ignora las repetidas. La central las guarda en Neon (tabla `log_pc`); si Neon no responde las deja en cola y las reintenta. Sin Neon se guardan en el archivo de la central.
 - Los datos personales de la ruta (el usuario de Windows en `C:\Users\…`) se quitan antes de guardar.
 - Si renombras un PC (`/renombrar` o «Guardar» en el Armador), **su registro pasa al nombre nuevo**.
 - `/borrar`, `/olvidar` y el registro desde cero **no borran** el log.
-- Un PC con Armador anterior a 3.12 no entra al log general; `/log` avisa si no hay nada guardado en ese periodo.
+- Un PC con Armador anterior a 3.14 no entra al log general; `/log` avisa si no hay nada guardado en ese periodo.
 
 ## Novedades de la versión 2.11 (parte 2) — terminados, pendientes, reanudar, reiniciar y pantalla
 
-Todo esto se maneja desde Telegram, sin ir al PC. **Necesita el Armador 3.12 en ese PC.**
+Todo esto se maneja desde Telegram, sin ir al PC. **Necesita el Armador 3.14 en ese PC.**
 
 | Escribes | Qué pasa |
 |---|---|
@@ -134,7 +134,7 @@ Todo esto se maneja desde Telegram, sin ir al PC. **Necesita el Armador 3.12 en 
 - Si el PC estaba en **reposo** (modo ahorro) puede tardar en enterarse, hasta unos 30 minutos. Si en 5 minutos no responde, el bot te avisa que la orden **venció y no se hizo nada**; pídela otra vez.
 - No existe «empezar de cero» desde Telegram (para no perder trabajo por error); eso se hace en el PC.
 - La foto de pantalla puede mostrar **datos de pacientes**: no la reenvíes.
-- Si el PC tiene un Armador anterior a 3.12 el bot te lo dice y no hace nada.
+- Si el PC tiene un Armador anterior a 3.14 el bot te lo dice y no hace nada.
 
 ## Novedades de la versión 2.10 — tiempo restante preciso
 

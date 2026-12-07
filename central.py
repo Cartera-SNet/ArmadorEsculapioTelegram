@@ -1117,7 +1117,7 @@ class Central:
     # ── terminados, pendientes, reanudar / reiniciar y foto de la pantalla ──
     @staticmethod
     def _texto_version_vieja(nombre) -> str:
-        return (f"🖥️ «{_nombre_corto(nombre)}» tiene una versión del Armador anterior a la 3.12 y todavía no sabe hacer esto. "
+        return (f"🖥️ «{_nombre_corto(nombre)}» tiene una versión del Armador anterior a la 3.14 y todavía no sabe hacer esto. "
                 "Actualízalo (publica el release y espera a que se actualice) e inténtalo otra vez.")
 
     @staticmethod
@@ -1388,7 +1388,7 @@ class Central:
             if not filas:
                 return f"No encontré registro de «{filtro.upper()}» en {titulo}."
         if not filas:
-            return (f"No hay registro guardado en {titulo}. Solo guardo las líneas de los PC con el Armador 3.12 o más nuevo, "
+            return (f"No hay registro guardado en {titulo}. Solo guardo las líneas de los PC con el Armador 3.14 o más nuevo, "
                     f"y los últimos {LOG_DIAS} días.")
         por_pc = {}
         for pc_, ts, nivel, msg in filas:

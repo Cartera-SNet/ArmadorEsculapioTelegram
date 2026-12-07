@@ -182,14 +182,14 @@ NOVEDADES v2.11
 - Comando /log: manda un .txt con el registro (log) de TODOS los PC juntos, con la hora y el nombre de cada PC (hoy por defecto; ayer, semana, mes,
   una fecha, /log SNET018 para un PC, /log SNET018 detalle para las ultimas lineas con todo el detalle).
 - Tabla nueva "log_pc" en Neon (se crea sola). Guarda las lineas importantes (inicio/fin, cada caso, avisos, errores, resultados) 30 dias.
-- Necesita el Armador 3.12 en los PC (los anteriores siguen funcionando pero no entran al log general). Orden: primero el bot, luego el release.
+- Necesita el Armador 3.14 en los PC (los anteriores siguen funcionando pero no entran al log general). Orden: primero el bot, luego el release.
 - /terminados: PC terminados, tambien los quitados (se guardan 24 h; antes se perdian al quitarlos). Botones Excel, Pendientes, Mostrar, Quitar.
 - /pendientes [PC|todos]: Excel listo para volver a cargar en el Armador (casos no descargados + pendientes). Lo arma el PC (con aseguradora y ruta);
   si esta apagado o es Armador viejo, la central lo arma solo con numeros de caso. Lo que antes hacia /pendientes (lista en el chat) ahora es /quedan.
 - /reanudar PC y /reiniciar PC: ordenes remotas (con confirmacion por botones) que retoman la sesion guardada sin tocar lo hecho. Las ordenes nuevas
   vencen a los 5 minutos (el PC en reposo puede tardar en consultar). No hay "empezar de cero" remoto.
 - /pantalla PC: foto de la pantalla del PC, solo cuando se pide. Puede mostrar datos de pacientes.
-- Todo esto requiere Armador 3.12 en el PC (con uno anterior el bot lo avisa).
+- Todo esto requiere Armador 3.14 en el PC (con uno anterior el bot lo avisa).
 - PUBLICAR: git add -A / git commit -m "Central 2.11: log general, terminados, pendientes, reanudar, pantalla" / git push; comprobar /salud con "version": "2.11".
 
 NOVEDADES v2.10

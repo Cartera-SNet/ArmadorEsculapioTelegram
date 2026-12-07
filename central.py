@@ -248,6 +248,7 @@ class Central:
         self._stop = threading.Event()
         self._salida = queue.Queue()
         self._pend_detener = {}
+        self._pend_nombre = {}                                          # /renombrar paso a paso: chat → {"fase": "nombre"|"confirmar", "viejo", "nuevo", "t"}
         self._pend_reanudar = {}                                   # chat → (hora, nombre del PC, «reanudar» | «reiniciar»): esperando que pulse «Sí»
         self.n_recuperados = 0
         _fijar_zona(cfg.get("zona_horaria"))
@@ -1128,8 +1129,27 @@ class Central:
         pend = [c for c in (s.get("lista") or []) if c not in hechos and c not in errs]
         return sorted(errs, key=_clave_natural), list(dict.fromkeys(pend))
 
+    _MENU_ACCION = {"pantalla": "pt", "reanudar": "rz", "reiniciar": "rr", "pendientes": "pe", "renombrar": "rs"}
+    _MENU_TITULO = {"pantalla": "🖼 ¿De qué PC quieres ver la pantalla? Toca uno:",
+                    "reanudar": "▶️ ¿Cuál PC quieres retomar donde quedó? Toca uno:",
+                    "reiniciar": "🔄 ¿Cuál PC quieres reiniciar (está pegado)? Toca uno:",
+                    "pendientes": "📋 ¿De qué PC quieres el Excel con los casos por volver a cargar? Toca uno:",
+                    "renombrar": "✏️ ¿A cuál PC le quieres cambiar el nombre? Toca uno:"}
+
+    def _menu_pcs(self, verbo, con_todos=False):
+        """Un botón por cada PC (con su estado y su nombre completo) para elegir sin escribir. Devuelve el texto; los botones quedan en _teclado_resp."""
+        acc = self._MENU_ACCION[verbo]
+        iconos = {g[0]: g[1] for g in GRUPOS}
+        botones = [{"text": f"{iconos.get(self._estado_pc(p), '🖥️')} {_nombre_corto(p.nombre)}"[:60], "callback_data": f"pc:{acc}:{_id_pc(p.nombre)}"}
+                   for p in self._visibles()]
+        filas = [[b] for b in botones] if len(botones) <= 8 else [botones[i:i + 2] for i in range(0, len(botones), 2)]
+        if con_todos:
+            filas.append([{"text": "👥 Todos los PC", "callback_data": f"pc:{acc}:todos"}])
+        self._teclado_resp = filas[:45] or None
+        return self._MENU_TITULO[verbo]
+
     def _un_pc(self, arg, verbo):
-        """(pc, mensaje): el PC al que se refiere el texto. Sin texto vale si hay uno solo. Si no, el mensaje explica qué falta."""
+        """(pc, mensaje): el PC al que se refiere el texto. Sin texto vale si hay uno solo; si hay varios, muestra un botón por PC."""
         arg = str(arg or "").strip()
         if arg:
             cands = self._buscar_pcs(arg)
@@ -1143,14 +1163,14 @@ class Central:
             return vis[0], ""
         if not vis:
             return None, "No hay ningún PC en la lista."
-        return None, f"Dime de qué PC, por ejemplo: /{verbo} {_codigo_pc(vis[0].nombre)}"
+        return None, self._menu_pcs(verbo)
 
     def _teclado_acciones(self, pc):
         ident = _id_pc(pc.nombre)
         marcha = self._estado_pc(pc) == "marcha"
         fila = [{"text": "🔄 Reiniciar" if marcha else "▶️ Reanudar", "callback_data": f"pc:{'rr' if marcha else 'rz'}:{ident}"},
                 {"text": "🖼 Pantalla", "callback_data": f"pc:pt:{ident}"}]
-        return [fila, [{"text": "📋 Casos pendientes", "callback_data": f"pc:pe:{ident}"}]]
+        return [fila, [{"text": "📋 Casos pendientes", "callback_data": f"pc:pe:{ident}"}, {"text": "✏️ Renombrar", "callback_data": f"pc:rs:{ident}"}]]
 
     def _cmd_terminados(self):
         """/terminados: los PC que ya terminaron, también los que se quitaron de /estado (se guardan 24 h)."""
@@ -1234,6 +1254,8 @@ class Central:
             pcs = [pc]
         else:
             pcs = [p for p in self._orden_pcs(self.pcs.values()) if p.snap is not None and not p.oculto]
+            if not arg and len(pcs) > 1:
+                return self._menu_pcs("pendientes", con_todos=True)
         resumen, pedidos = [], 0
         for p in pcs:
             err, pend = self._pend_y_err(p.snap)
@@ -1555,8 +1577,8 @@ class Central:
         if not otro:
             return nombre, None
         if huella and self.huellas.get(otro) == huella:
-            self._avisar_una_vez(("mismo", nombre), f"⚠️ Un PC reportó como «{nombre}», pero es el mismo equipo que «{otro}»: conservo el nombre «{otro}». "
-                                                    "(El Armador de ese PC adopta el nombre guardado solo.)")
+            self._avisar_una_vez(("mismo", nombre), f"ℹ️ Un PC se conectó como «{nombre}», pero es el mismo equipo que «{_nombre_corto(otro)}»: sigo mostrándolo como «{_nombre_corto(otro)}». "
+                                                    f"Para que no vuelva a avisar, en ese PC abre el Armador → Telegram, escribe «{otro}» como nombre y pulsa Conectar.", cada_s=86400)
             return otro, None
         self._avisar_una_vez(("bloq", nombre), f"⛔ Rechacé a «{nombre}»: su ID ({id_texto(nombre)}) ya está registrado como «{otro}» y no es el mismo equipo. "
                                                "Si es otro PC, revisa su número; si es el mismo, que en el Armador elija «Sí, soy yo».")
@@ -1727,7 +1749,7 @@ class Central:
             contestar("No autorizado")
             return
         datos = str(cb.get("data") or "")
-        mp = re.fullmatch(r"pc:(d|x|s|y|n|xa|b|m|pe|rz|rr|pt|ry|rn):([0-9a-f]{6}|todos)", datos)
+        mp = re.fullmatch(r"pc:(d|x|s|y|n|xa|b|m|pe|rz|rr|pt|ry|rn|rs|nk|nc):([0-9a-f]{6}|todos)", datos)
         if mp:
             self._boton_pc(chat, msg_id, mp.group(1), mp.group(2), contestar)
             return
@@ -1748,6 +1770,29 @@ class Central:
         if accion == "xa":
             contestar("Armando el Excel…")
             self._enviar(chat, self._r_excel_todos(chat))
+            return
+        if accion == "pe" and ident == "todos":                   # 👥 Todos, desde el menú de /pendientes
+            contestar("Armando los casos pendientes…")
+            self._enviar(chat, self._cmd_pendientes(chat, "todos"))
+            return
+        if accion in ("nk", "nc"):                                 # ✅ / ❌ del cambio de nombre
+            try:
+                self.api.quitar_botones(chat, msg_id)
+            except Exception:
+                pass
+            pend = self._pend_nombre.get(chat)
+            if accion == "nc":
+                self._pend_nombre.pop(chat, None)
+                contestar("Cancelado")
+                self._enviar(chat, "👍 Listo, no cambio el nombre.")
+            elif pend and pend.get("fase") == "confirmar" and self.ahora() - pend["t"] < 300 and _id_pc(pend["viejo"]) == ident:
+                self._pend_nombre.pop(chat, None)
+                contestar("Cambiando…")
+                self._enviar(chat, self._renombrar_a(pend["viejo"], pend["nuevo"]))
+            else:
+                self._pend_nombre.pop(chat, None)
+                contestar("Venció")
+                self._enviar(chat, "⌛ Esa confirmación ya venció. Escribe /renombrar otra vez.")
             return
         pc = next((p for p in self.pcs.values() if _id_pc(p.nombre) == ident), None)
         if accion == "b":                                          # 🗑 Borrar: igual que /borrar NOMBRE (un PC sin reportar pide confirmación)
@@ -1802,6 +1847,9 @@ class Central:
             self._teclado_resp = None
             self._enviar(chat, self._cmd_reanudar(chat, pc.nombre, "reanudar" if accion == "rz" else "reiniciar"), self._teclado_resp)
             self._teclado_resp = None
+        elif accion == "rs":
+            contestar()
+            self._enviar(chat, self._iniciar_renombre(chat, pc))
         elif accion == "pt":
             contestar("Pidiendo la foto…")
             self._enviar(chat, self._cmd_pantalla(chat, pc.nombre))
@@ -1886,6 +1934,12 @@ class Central:
         t = (texto or "").strip()
         if not t:
             return ""
+        pn = self._pend_nombre.get(chat)
+        if pn:                                                      # ¿está escribiendo el nombre nuevo de un PC (o confirmándolo)?
+            if t.startswith("/") or self.ahora() - pn["t"] >= 300:
+                self._pend_nombre.pop(chat, None)
+            else:
+                return self._seguir_renombre(chat, pn, t)
         if chat in self._pend_detener:                              # ¿confirma detener?
             desde, nombres = self._pend_detener.pop(chat)
             n = _norm(t)
@@ -1939,7 +1993,7 @@ class Central:
         if cmd in ("borrar", "eliminar", "quitar"):
             return self._cmd_borrar(chat, arg)
         if cmd in ("renombrar", "nombre"):
-            return self._cmd_renombrar(arg)
+            return self._cmd_renombrar(arg, chat)
         if cmd in ("cantidad", "consulta", "descargas", "porusuario", "usuarios", "cantidades"):
             return self._cmd_cantidad(arg)
         if cmd in ("log", "logs", "registro", "bitacora"):
@@ -2284,20 +2338,77 @@ class Central:
             partes.append("No borré (están en marcha): " + ", ".join(en_marcha) + ".")
         return "\n".join(partes)
 
-    def _cmd_renombrar(self, arg):
+    @staticmethod
+    def _tiene_codigo(nombre) -> bool:
+        return bool(re.match(r"^[A-Za-z]{2,}[ _\-]?\d+\b", re.sub(r"\s+", " ", str(nombre or "").strip())))
+
+    def _iniciar_renombre(self, chat, pc):
+        """Paso 1 del cambio de nombre: pide solo lo que va después del código."""
+        if not self._tiene_codigo(pc.nombre):
+            return (f"«{pc.nombre}» no tiene un código al inicio (como SNET018), así que su nombre es su identificación y no se puede cambiar desde aquí. "
+                    "Si lo necesitas, usa /olvidar y que el PC se conecte con otro nombre.")
+        cod = id_texto(pc.nombre)
+        self._pend_nombre[chat] = {"fase": "nombre", "viejo": pc.nombre, "t": self.ahora()}
+        return (f"✏️ Escribe el nombre nuevo para «{_nombre_corto(pc.nombre)}».\n"
+                f"Escribe solo lo que va después del código ({cod}), por ejemplo: Oficina 2 — quedaría «{cod} · Oficina 2».\n"
+                "Para dejarlo como está, escribe «cancelar» (o espera 5 minutos).")
+
+    def _seguir_renombre(self, chat, pn, t):
+        n = _norm(t)
+        if n in _NO:
+            self._pend_nombre.pop(chat, None)
+            return "👍 Listo, no cambio el nombre."
+        viejo = pn["viejo"]
+        if pn["fase"] == "confirmar":
+            if n in _SI or n in ("si cambiar", "si cambia"):
+                self._pend_nombre.pop(chat, None)
+                return self._renombrar_a(viejo, pn["nuevo"])
+            self._pend_nombre.pop(chat, None)                  # escribió otra cosa: se toma como un nombre nuevo
+            pn = {"fase": "nombre", "viejo": viejo, "t": self.ahora()}
+        escrito = " ".join(t.replace(" · ", " - ").split())
+        cod = id_texto(viejo)
+        if id_de_pc(escrito) == id_de_pc(viejo) and re.match(r"^[A-Za-z]{2,}[ _\-]?\d+\b", escrito):
+            nuevo = escrito[:60]                                # ya escribió el nombre completo con el código
+        else:
+            nuevo = f"{cod} - {escrito}"[:60]
+        if not escrito or nuevo == viejo:
+            self._pend_nombre[chat] = {"fase": "nombre", "viejo": viejo, "t": self.ahora()}
+            return f"Ese es el nombre que ya tiene «{_nombre_corto(viejo)}». Escribe otro, o «cancelar»."
+        if nuevo in self.pcs:
+            self._pend_nombre[chat] = {"fase": "nombre", "viejo": viejo, "t": self.ahora()}
+            return f"Ya hay un PC llamado «{_nombre_corto(nuevo)}». Escribe otro nombre, o «cancelar»."
+        self._pend_nombre[chat] = {"fase": "confirmar", "viejo": viejo, "nuevo": nuevo, "t": self.ahora()}
+        ident = _id_pc(viejo)
+        self._teclado_resp = [[{"text": "✅ Sí, cambiar", "callback_data": f"pc:nk:{ident}"}, {"text": "❌ Cancelar", "callback_data": f"pc:nc:{ident}"}]]
+        return (f"¿Cambiar «{_nombre_corto(viejo)}» a «{_nombre_corto(nuevo)}»?\n"
+                "Solo cambia cómo lo ves en el bot y en los registros; el PC sigue funcionando igual. Pulsa un botón (o escribe SÍ / NO).")
+
+    def _cmd_renombrar(self, arg, chat=None):
         """/renombrar SNET107 SNET107 - Victor: cambia el nombre con que se muestra y se registra un PC, sin tocar el ejecutable ni la base a mano.
         El PC puede seguir mandando su nombre viejo: la central lo traduce (alias) y, si su Armador es 3.1, lo adopta solo."""
         partes = str(arg).strip().split(None, 1)
+        if chat is not None and len(partes) < 2:
+            if not partes:                                         # sin nada: botones para elegir el PC
+                return self._menu_pcs("renombrar")
+            cands = [p for p in self.pcs.values() if _norm(partes[0]) in (_norm(p.nombre), _norm(_codigo_pc(p.nombre)))] or self._buscar_pcs(partes[0])
+            if len(cands) == 1:                                    # solo dijo cuál PC: le pregunta el nombre nuevo
+                return self._iniciar_renombre(chat, cands[0])
         if len(partes) < 2:
             return ("Escribe el PC y el nombre nuevo, ej.:\n/renombrar SNET107 SNET107 - Victor\n"
-                    "(primero el código o nombre actual, después el nombre nuevo completo; el ID —SNET107— debe ser el mismo).")
+                    "(primero el código o nombre actual, después el nombre nuevo completo; el ID —SNET107— debe ser el mismo). "
+                    "O escribe solo /renombrar y elige el PC con un botón.")
         buscado, nuevo = partes[0], " ".join(partes[1].replace(" · ", " - ").split())[:60]
         cands = [p for p in self.pcs.values() if _norm(buscado) in (_norm(p.nombre), _norm(_codigo_pc(p.nombre)))] or self._buscar_pcs(buscado)
         if not cands:
             return f"No encontré ningún PC que coincida con «{buscado}». Escribe /pcs para ver los nombres."
         if len(cands) > 1:
             return self._opciones(buscado, cands)
-        pc = cands[0]; viejo = pc.nombre
+        return self._renombrar_a(cands[0].nombre, nuevo)
+
+    def _renombrar_a(self, viejo, nuevo):
+        """Cambia el nombre de un PC ya elegido (el ID —lo que va antes del nombre— debe ser el mismo)."""
+        if viejo not in self.pcs:
+            return "Ese PC ya no está en la lista. Escribe /estado para ver los actuales."
         if id_de_pc(nuevo) != id_de_pc(viejo):
             return (f"El nombre nuevo debe conservar el ID de «{viejo}» ({id_texto(viejo)}). Ej.: /renombrar {_codigo_pc(viejo)} {_codigo_pc(viejo)} - Victor\n"
                     "Para cambiar de ID hay que /olvidar el PC y borrarlo en la base.")
@@ -2485,8 +2596,8 @@ class Central:
                 "/cantidad — cuántas descargas hizo cada PC hoy; también /cantidad ayer · semana · mes · total · 2026-12-02 · ips (por empresa) · /cantidad SNET018 (un PC). Alias: /consulta\n"
                 "/log — el registro (log) de todos los PC de hoy en un archivo, con la hora y el nombre de cada PC; también /log ayer · semana · 2026-12-02 · /log SNET018 (solo ese PC) · /log SNET018 detalle (las últimas líneas con todo el detalle)\n"
                 "/terminados — los PC que ya terminaron, también los que quité de /estado (se guardan 24 h); con botones para ver su Excel, mostrarlos o quitarlos\n"
-                "/pendientes — un Excel por PC con los casos que NO se descargaron y los que quedaron pendientes, listo para volver a cargar en el Armador; /pendientes SNET018 (un PC). Para ver los números en el chat: /quedan\n"
-                "/reanudar SNET018 — retoma ese PC donde quedó (sin tocar lo ya hecho) · /reiniciar SNET018 — corta el caso en curso y lo retoma · /pantalla SNET018 — foto de su pantalla ahora mismo\n"
+                "/pendientes — un Excel por PC con los casos que NO se descargaron y los que quedaron pendientes, listo para volver a cargar en el Armador. Para ver los números en el chat: /quedan\n"
+                "/reanudar — retoma un PC donde quedó (sin tocar lo ya hecho) · /reiniciar — corta el caso en curso y lo retoma · /pantalla — foto de su pantalla ahora mismo · /renombrar — cambia el nombre de un PC. En todos, si no dices cuál PC, te muestro un botón por cada uno para tocarlo\n"
                 "/olvidar NOMBRE COMPLETO — saca un PC de la lista y te da el comando para borrarlo de la base de datos\n"
                 "/excel todos — un solo Excel con los resultados de todos los PC\n"
                 "/silencio — horario de silencio de noche (solo avisos graves); /silencio 22 6 · /silencio off\n"

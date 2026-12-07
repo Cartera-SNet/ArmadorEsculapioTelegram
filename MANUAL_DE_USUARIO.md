@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.11)
+# Manual de usuario — Central de Armador de Casos (versión 2.12)
 
 ## Qué es
 
@@ -6,7 +6,10 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.11) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.12) en Railway
+
+**Qué cambia en 2.12 (solo el bot; el Armador no cambia, no hay release nuevo):** ya **no tienes que escribir el PC**. Si pides `/pantalla`, `/reanudar`, `/reiniciar`, `/pendientes` o `/renombrar` sin decir cuál, el bot te muestra **un botón por cada PC** (con su estado y su nombre completo) y tocas el que quieras. **Renombrar** ahora es paso a paso. El aviso «un PC se conectó con otro nombre» sale una vez al día y dice cómo corregirlo. Ver «Novedades de la versión 2.12».
+
 
 **Qué cambia en 2.11:** nuevo comando **`/log`**: te manda en un archivo el **registro (log) de todos los PC** juntos, con la hora y el nombre de cada PC, para no pedírselo a cada uno. La central guarda las líneas importantes en una tabla nueva de Neon (`log_pc`; se crea sola, no hay que correr SQL) y borra sola lo de más de 30 días. **Para que un PC aparezca hay que publicar también el Armador 3.14** (los PC con Armador anterior siguen funcionando igual, pero no entran al log general). **También en 2.11:** `/terminados`, `/pendientes` (Excel para volver a cargar), `/reanudar`, `/reiniciar` y `/pantalla` (ver «Novedades de la versión 2.11 (parte 2)»). **Orden: primero el bot (git push), después el release del Armador 3.14.** Ver «Novedades de la versión 2.11».
 **Qué cambió en 2.10 (cambio chico):** el «⏳ Termina en ~…» de `/estado` y de los avisos ahora usa el **tiempo restante preciso del Armador 3.8** (con su ritmo real, sin contar los casos que ya venían terminados ni las pausas). Un número de caso **repetido** en el archivo ya no se cuenta dos veces en «quedan ~N casos». Con un Armador anterior a 3.8 todo sigue como antes. Ver «Novedades de la versión 2.10».
@@ -47,11 +50,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.11: registro general (log) de todos los PC"
+   git commit -m "Central 2.12: botones para elegir PC, renombrar paso a paso, terminados, pendientes, reanudar, pantalla"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.11"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.12"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -111,6 +114,26 @@ tener un **Volume** (disco permanente) montado en `/data`:
 - Si renombras un PC (`/renombrar` o «Guardar» en el Armador), **su registro pasa al nombre nuevo**.
 - `/borrar`, `/olvidar` y el registro desde cero **no borran** el log.
 - Un PC con Armador anterior a 3.14 no entra al log general; `/log` avisa si no hay nada guardado en ese periodo.
+
+## Novedades de la versión 2.12 — elegir el PC con un botón y renombrar paso a paso
+
+**Elegir el PC tocando un botón.** Escribe solo el comando, sin el PC:
+
+| Escribes | Qué ves |
+|---|---|
+| `/pantalla` · `/reanudar` · `/reiniciar` · `/pendientes` · `/renombrar` | Un botón por cada PC, con su estado y su nombre completo (por ejemplo «🔄 SNET100 · PC ANDRES», «✅ SNET018 · VICTOR»). Tocas uno y el bot hace la acción. `/reanudar` y `/reiniciar` siguen pidiendo confirmación antes de mandar la orden. En `/pendientes` hay además un botón **«👥 Todos los PC»**. |
+
+Si hay un solo PC en la lista, el bot lo hace directo. Escribir el PC (`/pantalla SNET100`) sigue funcionando igual que antes. `/excel` no cambia: ya tiene sus botones en `/estado`.
+
+**Renombrar sin escribir el código.**
+1. Escribe `/renombrar` y toca el PC (también está el botón «✏️ Renombrar» dentro de `/estado NOMBRE`).
+2. El bot pide solo la parte que va **después del código**. Ejemplo: escribes `Oficina 2` y queda «SNET100 · Oficina 2». (Si prefieres, puedes escribir el nombre completo con el código.)
+3. El bot pregunta «¿Cambiar «A» a «B»?» con los botones **Sí, cambiar** / **Cancelar** (también sirve escribir SÍ o NO).
+- Tienes 5 minutos para escribir el nombre. «Cancelar» o cualquier otro comando lo deja como estaba.
+- El código del PC (SNET100) no se puede cambiar: es su identificación.
+- La forma anterior (`/renombrar SNET107 SNET107 - Victor`) sigue funcionando.
+
+**Aviso de «el mismo equipo con otro nombre».** Cuando un PC se conecta con un nombre distinto al registrado (por ejemplo «SNET018» en vez de «SNET018 - VICTOR»), el bot sigue mostrando el nombre guardado y avisa **una vez al día**, con la solución: en ese PC abrir el Armador → Telegram, escribir el nombre registrado y pulsar Conectar.
 
 ## Novedades de la versión 2.11 (parte 2) — terminados, pendientes, reanudar, reiniciar y pantalla
 

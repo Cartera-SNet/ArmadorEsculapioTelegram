@@ -177,6 +177,16 @@ NOVEDADES v2.8
   ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
 - Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
 
+NOVEDADES v2.12
+---------------
+- Ya no hay que escribir el PC: /pantalla, /reanudar, /reiniciar, /pendientes y /renombrar sin PC muestran un boton por cada PC (estado + nombre completo).
+  /pendientes trae ademas "Todos los PC". /reanudar y /reiniciar siguen pidiendo confirmacion. Con un solo PC lo hacen directo.
+- /renombrar paso a paso: eliges el PC, escribes solo lo que va despues del codigo (ej. "Oficina 2" -> "SNET100 - Oficina 2"), confirmas con botones.
+  Tambien hay boton "Renombrar" en /estado NOMBRE. La forma vieja (/renombrar CODIGO NOMBRE COMPLETO) sigue valiendo.
+- El aviso "un PC se conecto como X pero es el mismo equipo que Y" sale una vez al dia y explica como corregirlo en el PC.
+- Solo cambia el bot: el Armador no cambia (no hay release nuevo).
+- PUBLICAR: git add -A / git commit -m "Central 2.12: botones para elegir PC, renombrar paso a paso" / git push; comprobar /salud con "version": "2.12".
+
 NOVEDADES v2.11
 ---------------
 - Comando /log: manda un .txt con el registro (log) de TODOS los PC juntos, con la hora y el nombre de cada PC (hoy por defecto; ayer, semana, mes,

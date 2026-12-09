@@ -177,6 +177,25 @@ NOVEDADES v2.8
   ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
 - Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
 
+NOVEDADES v2.14
+---------------
+- /log SNET018 trae TODO lo guardado de ese PC (ultimos 30 dias), sin importar el dia. Para un dia: /log SNET018 ayer o /log SNET018 7/12.
+- /log solo: botones para elegir el PC y luego los dias (todo lo guardado, hoy, ayer, semana, mes, detalle tecnico). Tambien hay boton "Registro (log)" en /estado NOMBRE.
+- El registro ya no guarda ni muestra las lineas rutinarias que el robot repite en cada caso (los errores siempre se conservan).
+- Si no hay registro de un PC, dice de que dias si hay, o que ese PC tiene un Armador anterior a 3.14.
+- Solo cambia el bot (el Armador no cambia, no hay release nuevo).
+- PUBLICAR: git add -A / git commit -m "Central 2.14: /log por PC con todo lo guardado, botones y registro mas limpio" / git push; comprobar /salud con "version": "2.14".
+
+NOVEDADES v2.13
+---------------
+- El mismo error ya no se repite: cada error (mismo caso y mismo motivo) se avisa UNA vez por corrida. Antes, si el PC mandaba la lista de errores
+  "parpadeando", el bot repetia el aviso una y otra vez.
+- Silenciar UN solo PC: boton "Silenciar este PC" en los avisos de error / sin avance / mismo caso y en /estado NOMBRE. Los demas PC siguen avisando.
+  Se guarda (no se pierde al actualizar el bot) y no se quita solo: "Volver a avisar de este PC" o /avisos.
+- /avisos sin nada: muestra el estado y botones (silenciar todos, activar, o un PC concreto). Ya sale en el menu de comandos. /avisos on|off sigue igual.
+- Solo cambia el bot: el Armador no cambia (no hay release nuevo) y sirve con cualquier version del Armador (tambien la 3.11).
+- PUBLICAR: git add -A / git commit -m "Central 2.13: no repetir errores, silenciar un PC, /avisos con botones" / git push; comprobar /salud con "version": "2.13".
+
 NOVEDADES v2.12
 ---------------
 - Ya no hay que escribir el PC: /pantalla, /reanudar, /reiniciar, /pendientes y /renombrar sin PC muestran un boton por cada PC (estado + nombre completo).
@@ -189,7 +208,7 @@ NOVEDADES v2.12
 
 NOVEDADES v2.11
 ---------------
-- Comando /log: manda un .txt con el registro (log) de TODOS los PC juntos, con la hora y el nombre de cada PC (hoy por defecto; ayer, semana, mes,
+- Comando /log: manda un .txt con el registro (log) de los PC, con la hora y el nombre de cada PC (/log hoy = todos los PC de hoy; ayer, semana, mes,
   una fecha, /log SNET018 para un PC, /log SNET018 detalle para las ultimas lineas con todo el detalle).
 - Tabla nueva "log_pc" en Neon (se crea sola). Guarda las lineas importantes (inicio/fin, cada caso, avisos, errores, resultados) 30 dias.
 - Necesita el Armador 3.14 en los PC (los anteriores siguen funcionando pero no entran al log general). Orden: primero el bot, luego el release.

@@ -33,7 +33,7 @@ from flask import Flask, jsonify, request
 
 from central import Central, id_de_pc, id_texto, nombre_pc_valido, sanear_snap
 
-VERSION = "2.12"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.14"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)

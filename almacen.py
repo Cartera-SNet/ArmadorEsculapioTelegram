@@ -142,14 +142,16 @@ class AlmacenPg:
             self._ult_limpieza_log = time.time()
         return ok
 
-    def leer_logs(self, desde=None, hasta=None, limite=30000):
-        """(ok, [(pc, ts_epoch, nivel, msg)]) entre dos instantes (epoch), del más viejo al más nuevo. Si hay más de «limite», quedan los más nuevos."""
+    def leer_logs(self, desde=None, hasta=None, limite=30000, pcs=None):
+        """(ok, [(pc, ts_epoch, nivel, msg)]) entre dos instantes (epoch), del más viejo al más nuevo (solo los PC de «pcs», si se da). Si hay más de «limite», quedan los más nuevos."""
         def f(con):
             cond, par = [], []
             if desde is not None:
                 cond.append("ts >= to_timestamp(%s)"); par.append(desde)
             if hasta is not None:
                 cond.append("ts < to_timestamp(%s)"); par.append(hasta)
+            if pcs:
+                cond.append("pc = ANY(%s)"); par.append(list(pcs))
             q = ("SELECT pc, EXTRACT(EPOCH FROM ts), nivel, msg FROM log_pc" + (" WHERE " + " AND ".join(cond) if cond else "")
                  + " ORDER BY ts DESC, n DESC LIMIT %s")
             filas = [(a, float(b), c, d) for a, b, c, d in con.execute(q, par + [int(limite)]).fetchall()]

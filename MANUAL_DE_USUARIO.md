@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.12)
+# Manual de usuario — Central de Armador de Casos (versión 2.14)
 
 ## Qué es
 
@@ -6,7 +6,23 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.12) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.14) en Railway
+
+**Qué cambia en 2.14 (solo el bot; el Armador no cambia, no hay release nuevo y sirve con cualquier versión del Armador):**
+1. **`/log SNET018` trae TODO lo guardado de ese PC**, sin importar el día (se guardan los últimos 30 días). Antes solo buscaba «hoy» y decía que no había nada. Si quieres un solo día: `/log SNET018 ayer` o `/log SNET018 7/12`.
+2. **Botones para el registro.** Escribe `/log` solo y te salen los PC como botones; tocas uno y eliges: 🗂 Todo lo guardado · Hoy · Ayer · Semana · Mes · 🔬 Detalle técnico. También hay un botón **«📄 Registro (log)»** dentro de `/estado NOMBRE`.
+3. **Registro más limpio.** Ya no se guardan ni se muestran las líneas que el robot repite en cada caso y no sirven (por ejemplo «Label 'No Factura' no encontrado» o «Popup 'No existe ruta' cerrado»). Los errores ❌ siempre se conservan.
+4. Si no hay registro de un PC, el bot te dice **de qué días sí tiene** o por qué no hay (por ejemplo, ese PC tiene un Armador anterior a 3.14).
+
+**Cómo publicar 2.14:** `git add -A`, `git commit -m "Central 2.14: /log por PC con todo lo guardado, botones y registro mas limpio"`, `git push`; comprobar que `/salud` diga `"version": "2.14"`.
+
+**Qué cambió en 2.13:** (se mantiene)
+
+**Qué cambia en 2.13 (solo el bot; los PC no cambian, no hay release nuevo del Armador y sirve con cualquier versión del Armador, también la 3.11):**
+1. **El mismo error ya no se repite.** Antes, si la lista de errores de un PC «parpadeaba», el bot avisaba una y otra vez el mismo error (por ejemplo «caso 133588: No se pudo organizar la carpeta…»). Ahora cada error se avisa **una sola vez por corrida**.
+2. **Silenciar un solo PC.** Cada aviso de error (y los de «sin avance» o «mismo caso») trae el botón **«🔕 Silenciar este PC»**. Al tocarlo, ese PC no manda más avisos (ni errores, ni caídas, ni el resumen final) y **los demás PC siguen avisando normal**. Para volver: **«🔔 Volver a avisar de este PC»**.
+3. **`/avisos` con botones.** Escribe `/avisos` (o tócalo en el menú del bot) y elige: 🔕 silenciar todos, 🔔 activarlos de nuevo, o silenciar/activar un PC concreto. Los PC silenciados salen con «🔕 sin avisos» en `/estado`.
+Ver «Novedades de la versión 2.13».
 
 **Qué cambia en 2.12 (solo el bot; el Armador no cambia, no hay release nuevo):** ya **no tienes que escribir el PC**. Si pides `/pantalla`, `/reanudar`, `/reiniciar`, `/pendientes` o `/renombrar` sin decir cuál, el bot te muestra **un botón por cada PC** (con su estado y su nombre completo) y tocas el que quieras. **Renombrar** ahora es paso a paso. El aviso «un PC se conectó con otro nombre» sale una vez al día y dice cómo corregirlo. Ver «Novedades de la versión 2.12».
 
@@ -50,11 +66,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.12: botones para elegir PC, renombrar paso a paso, terminados, pendientes, reanudar, pantalla"
+   git commit -m "Central 2.14: /log por PC con todo lo guardado, botones y registro mas limpio"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.12"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.14"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -100,10 +116,12 @@ tener un **Volume** (disco permanente) montado en `/data`:
 
 | Escribes | Te manda |
 |---|---|
-| `/log` | un archivo `.txt` con el registro de **hoy** de todos los PC, ordenado por hora |
+| `/log hoy` | un archivo `.txt` con el registro de **hoy** de todos los PC, ordenado por hora |
 | `/log ayer` · `semana` · `mes` | el de ayer · los últimos 7 días · el mes en curso |
 | `/log 2026-12-02` o `/log 2/12` | un día concreto |
-| `/log SNET018` (también `/log ayer SNET018`) | solo ese PC |
+| `/log SNET018` | **todo lo guardado de ese PC** (últimos 30 días), sin importar el día |
+| `/log SNET018 ayer` (o `hoy`, `semana`, `mes`, una fecha) | solo ese PC en ese periodo |
+| `/log` (solo) | botones: eliges el PC y luego los días (todo lo guardado, hoy, ayer, semana, mes, detalle técnico) |
 | `/log SNET018 detalle` | las **últimas líneas con todo el detalle técnico** que ese PC reportó (sirve cuando algo falló y quieres ver qué hizo el robot paso a paso) |
 
 **Qué se guarda:** las líneas importantes — cuándo inició y terminó cada sesión, cada caso que empezó (`[3/50] Procesando …`), los **avisos ⚠️, errores ❌ y éxitos ✅**, los resultados finales y la parada por Telegram. Los pasos mecánicos del robot (clics, esperas, «Navegando a Soportes»…) **no** se guardan, para que el registro sea corto y fácil de leer; para verlos usa `/log SNET018 detalle`.
@@ -114,6 +132,21 @@ tener un **Volume** (disco permanente) montado en `/data`:
 - Si renombras un PC (`/renombrar` o «Guardar» en el Armador), **su registro pasa al nombre nuevo**.
 - `/borrar`, `/olvidar` y el registro desde cero **no borran** el log.
 - Un PC con Armador anterior a 3.14 no entra al log general; `/log` avisa si no hay nada guardado en ese periodo.
+
+## Novedades de la versión 2.13 — avisos sin repetir y silenciar un PC
+
+**1. Un error se avisa una sola vez.** Si un PC reporta el mismo error muchas veces (mismo caso y mismo motivo), el bot lo avisa **una vez por corrida** y no lo repite. Si aparece un error distinto, ese sí se avisa. Si el PC empieza una corrida nueva, vuelve a avisar sus errores.
+
+**2. Silenciar un solo PC.**
+- En el aviso de un error (o de «sin avance» / «mismo caso») toca **«🔕 Silenciar este PC»**. También lo ves en `/estado NOMBRE`.
+- Mientras esté silenciado, de ese PC no llega **nada automático**: ni errores, ni «dejó de reportar», ni «sin avance», ni el aviso ni el Excel del final. El PC **sigue trabajando igual** y lo puedes consultar cuando quieras (`/estado`, `/errores`, `/pantalla`…).
+- Los demás PC **siguen avisando normal**.
+- Para volver a recibir sus avisos: toca **«🔔 Volver a avisar de este PC»** o usa `/avisos`.
+- El silencio **se guarda**: no se pierde cuando el bot se actualiza o se reinicia. **No se quita solo**: acuérdate de reactivarlo cuando termines de revisar ese PC. `/estado` te lo recuerda con «🔕 sin avisos».
+
+**3. `/avisos` con botones.** Escribe `/avisos` (también está en el menú del bot). Te dice cómo están los avisos y te da botones: **🔕 Silenciar los de TODOS los PC** / **🔔 Volver a activar los avisos**, y uno por cada PC para silenciarlo o reactivarlo. `/avisos off` y `/avisos on` escritos siguen funcionando.
+
+> `/avisos off` silencia los avisos de **todos** los PC y de **todos** los chats vinculados hasta que alguien escriba `/avisos on`. Si solo te molesta un PC, usa «🔕 Silenciar este PC».
 
 ## Novedades de la versión 2.12 — elegir el PC con un botón y renombrar paso a paso
 
@@ -435,7 +468,8 @@ Antes (versión anterior):
 | `/silencio` | Muestra el horario de silencio de noche. `/silencio 22 6` lo cambia, `/silencio off` lo apaga, `/silencio on` lo deja como venía. |
 | `/vinculados` | Qué chats están vinculados y si se conservan al actualizar; da la línea para dejarlos fijos. |
 | `/version` | Qué versión del Armador tiene cada PC y si hay una nueva publicada. El bot avisa solo cuando sale una (1 aviso + hasta 3 recordatorios diarios). |
-| `/avisos on` · `/avisos off` | Activa o silencia todos los avisos automáticos. |
+| `/avisos` | Muestra si los avisos están activos y te da **botones**: silenciar todos, activarlos, o silenciar/activar **un solo PC**. |
+| `/avisos on` · `/avisos off` | Activa o silencia todos los avisos automáticos (los de todos los PC y de todos los chats vinculados). |
 | `/ayuda` | La lista de comandos. |
 
 Otros comandos que ya existían: `/pcs`, `/errores`, `/faltantes`, `/quedan` (antes `/pendientes`), `/caso N`, `/excel`, `/log`, `/detener`.

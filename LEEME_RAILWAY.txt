@@ -177,14 +177,14 @@ NOVEDADES v2.8
   ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
 - Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
 
-NOVEDADES v2.14
+NOVEDADES v2.14.1 (incluye todo lo de 2.14)
 ---------------
 - /log SNET018 trae TODO lo guardado de ese PC (ultimos 30 dias), sin importar el dia. Para un dia: /log SNET018 ayer o /log SNET018 7/12.
 - /log solo: botones para elegir el PC y luego los dias (todo lo guardado, hoy, ayer, semana, mes, detalle tecnico). Tambien hay boton "Registro (log)" en /estado NOMBRE.
 - El registro ya no guarda ni muestra las lineas rutinarias que el robot repite en cada caso (los errores siempre se conservan).
 - Si no hay registro de un PC, dice de que dias si hay, o que ese PC tiene un Armador anterior a 3.14.
-- Solo cambia el bot (el Armador no cambia, no hay release nuevo).
-- PUBLICAR: git add -A / git commit -m "Central 2.14: /log por PC con todo lo guardado, botones y registro mas limpio" / git push; comprobar /salud con "version": "2.14".
+- Solo cambia el bot; sirve con cualquier version del Armador (el Armador 3.14.1 se publica aparte, con su release).
+- PUBLICAR: git add -A / git commit -m "Central 2.14.1: /log por PC con todo lo guardado, botones y registro mas limpio" / git push; comprobar /salud con "version": "2.14.1".
 
 NOVEDADES v2.13
 ---------------

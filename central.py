@@ -151,9 +151,8 @@ _LOG_INFO_RELEVANTE = re.compile(
     r"Señal de parada|Sesiones eliminadas)")
 # Líneas que el robot repite en CADA caso y que no le sirven a nadie en el registro (aunque vengan marcadas como aviso o éxito). Los errores nunca se descartan.
 _LOG_RUTINA = re.compile(
-    r"^[\W_]*(Label 'No Factura' no encontrado|Popup durante descarga \((?:warn|info)\) → Enter|Popup 'No existe ruta' cerrado|"
-    r"Popup de ruta cerrado durante descarga ya en curso|Ventana externa detectada|Descarga completada — popup detectado|"
-    r"Árbol de Soportes cargado|Iniciando descarga de soportes)")
+    r"^[\W_]*(Label 'No Factura' no encontrado|Popup durante descarga|Popup '[^']*' cerrado \(sin mover el mouse\)|Popup de ruta (?:cerrado|detectado)|"
+    r"Ventana externa detectada|Descarga completada — popup detectado|Árbol de Soportes cargado|Iniciando descarga de soportes)")
 
 def _log_relevante(nivel, msg) -> bool:
     if nivel != "error" and _LOG_RUTINA.match(str(msg)):

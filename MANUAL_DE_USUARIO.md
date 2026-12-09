@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.14)
+# Manual de usuario — Central de Armador de Casos (versión 2.14.1)
 
 ## Qué es
 
@@ -6,15 +6,15 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.14) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.14.1) en Railway
 
-**Qué cambia en 2.14 (solo el bot; el Armador no cambia, no hay release nuevo y sirve con cualquier versión del Armador):**
+**Qué cambia en 2.14.1 (incluye todo lo de 2.14) — solo el bot; sirve con cualquier versión del Armador (el Armador 3.14.1 se publica aparte, con su propio release):**
 1. **`/log SNET018` trae TODO lo guardado de ese PC**, sin importar el día (se guardan los últimos 30 días). Antes solo buscaba «hoy» y decía que no había nada. Si quieres un solo día: `/log SNET018 ayer` o `/log SNET018 7/12`.
 2. **Botones para el registro.** Escribe `/log` solo y te salen los PC como botones; tocas uno y eliges: 🗂 Todo lo guardado · Hoy · Ayer · Semana · Mes · 🔬 Detalle técnico. También hay un botón **«📄 Registro (log)»** dentro de `/estado NOMBRE`.
 3. **Registro más limpio.** Ya no se guardan ni se muestran las líneas que el robot repite en cada caso y no sirven (por ejemplo «Label 'No Factura' no encontrado» o «Popup 'No existe ruta' cerrado»). Los errores ❌ siempre se conservan.
 4. Si no hay registro de un PC, el bot te dice **de qué días sí tiene** o por qué no hay (por ejemplo, ese PC tiene un Armador anterior a 3.14).
 
-**Cómo publicar 2.14:** `git add -A`, `git commit -m "Central 2.14: /log por PC con todo lo guardado, botones y registro mas limpio"`, `git push`; comprobar que `/salud` diga `"version": "2.14"`.
+**Cómo publicar 2.14.1:** `git add -A`, `git commit -m "Central 2.14.1: /log por PC con todo lo guardado, botones y registro mas limpio"`, `git push`; comprobar que `/salud` diga `"version": "2.14.1"`.
 
 **Qué cambió en 2.13:** (se mantiene)
 
@@ -66,11 +66,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.14: /log por PC con todo lo guardado, botones y registro mas limpio"
+   git commit -m "Central 2.14.1: /log por PC con todo lo guardado, botones y registro mas limpio"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.14"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.14.1"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo

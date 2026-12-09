@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.14.1)
+# Manual de usuario — Central de Armador de Casos (versión 2.15)
 
 ## Qué es
 
@@ -6,7 +6,14 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.14.1) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.15) en Railway
+
+**Qué cambia en 2.15 (incluye todo lo de 2.14.1) — solo el bot; el Armador 3.15 se publica aparte, con su propio release. Orden: primero el bot (`git push`), después el release del Armador:**
+1. **Nuevo comando `/manual`: el manual completo dentro de Telegram.** Escribe `/manual` (o toca «Manual del bot» en el menú azul) y salen 13 temas como botones: qué hace el bot, qué significa cada mensaje, ver los PC, silenciar avisos, controlar un PC, errores y pendientes, registro, descargas, Excel, lista de PC, versiones, escribir con tus palabras y problemas comunes. Cada tema explica qué hace, cuándo usarlo y qué pasa al usarlo. También: `/manual 5`, `/manual control`, `/manual todo` (manda todos los temas seguidos) o escribir «manual». **Hay un archivo nuevo, `manual.py`: súbelo junto con los demás (el `git add -A` ya lo incluye).**
+2. **Tope contra mensajes repetidos.** (a) El mismo error del mismo caso se avisa **una sola vez por hora**, aunque el PC reinicie la corrida o el texto cambie un poco (antes, si el Armador reiniciaba la corrida, el bot volvía a avisar lo mismo). (b) Si un PC manda **más de 5 avisos de error o advertencia en 10 minutos**, el bot manda **un solo mensaje** («🔇 Hay muchos avisos repetidos de este PC…») y calla esos avisos de ese PC por 30 minutos. No se pierde nada: todo sigue en `/errores` y `/log`. Los demás PC no se afectan.
+3. **El aviso de «🛑 corrida detenida» / «⛔ interrumpida» trae «Motivo: …»** cuando el robot (Armador 3.15) se detuvo por una causa real (por ejemplo «Esculapio se cerró o no aparece durante la descarga»). Si lo detuvo una persona, no trae esa línea. Con un Armador anterior todo sigue igual.
+
+**Cómo publicar 2.15:** `git add -A`, `git commit -m "Central 2.15: /manual en Telegram, tope de avisos repetidos y motivo real de la parada"`, `git push`; comprobar que `/salud` diga `"version": "2.15"`. En Telegram escribe `/manual`: deben salir los botones.
 
 **Qué cambia en 2.14.1 (incluye todo lo de 2.14) — solo el bot; sirve con cualquier versión del Armador (el Armador 3.14.1 se publica aparte, con su propio release):**
 1. **`/log SNET018` trae TODO lo guardado de ese PC**, sin importar el día (se guardan los últimos 30 días). Antes solo buscaba «hoy» y decía que no había nada. Si quieres un solo día: `/log SNET018 ayer` o `/log SNET018 7/12`.
@@ -66,11 +73,11 @@ E. **Prueba rápida:** escribe `/estado` en Telegram. Si la central estaba dormi
 2. Abre una terminal en esa carpeta y ejecuta:
    ```
    git add -A
-   git commit -m "Central 2.14.1: /log por PC con todo lo guardado, botones y registro mas limpio"
+   git commit -m "Central 2.15: /manual en Telegram, tope de avisos repetidos y motivo real de la parada"
    git push
    ```
 3. Railway publica solo. Espera 1 o 2 minutos.
-4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.14.1"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
+4. **Comprueba que quedó publicada:** abre `https://TU-CENTRAL/salud`. Debe decir `"version": "2.15"`, `"guarda_en": "neon"`, `"base_de_datos": "ok"` y
    `"telegram": true`. Si dice otra versión (o no trae `version`), Railway todavía no terminó o el `git push` falló.
 5. Si dice `"guarda_en": "no"`, falta la variable `DATABASE_URL` (o el Volume): sin ellos, cada push borra el estado. Si `base_de_datos` dice `error: …`, la dirección está mal escrita o Neon no responde.
 5a. Esta versión usa dos componentes nuevos (`openpyxl` para el Excel unido y `tzdata` para la hora de Colombia): Railway los instala solo
@@ -470,6 +477,7 @@ Antes (versión anterior):
 | `/version` | Qué versión del Armador tiene cada PC y si hay una nueva publicada. El bot avisa solo cuando sale una (1 aviso + hasta 3 recordatorios diarios). |
 | `/avisos` | Muestra si los avisos están activos y te da **botones**: silenciar todos, activarlos, o silenciar/activar **un solo PC**. |
 | `/avisos on` · `/avisos off` | Activa o silencia todos los avisos automáticos (los de todos los PC y de todos los chats vinculados). |
+| `/manual` | El manual del bot dentro de Telegram, por temas con botones (`/manual 5`, `/manual control`, `/manual todo`). |
 | `/ayuda` | La lista de comandos. |
 
 Otros comandos que ya existían: `/pcs`, `/errores`, `/faltantes`, `/quedan` (antes `/pendientes`), `/caso N`, `/excel`, `/log`, `/detener`.
@@ -614,6 +622,7 @@ vive solo en Railway. Solo reciben avisos los chats vinculados.
 - ID de PC (2.4): `id_de_pc`, `id_texto`, `nombre_con_mismo_id` en `central.py`; ruta `/api/nombre` en `servidor.py`.
 - Modo ahorro (2.3): `_hay_trabajo`, `_intervalo_para`, `_umbral_silencio`, `_latido_red`, `_activar_webhook`, `recibir_update` en `central.py`; ruta `/telegram/<secreto>` en `servidor.py`.
 - `motor.py`: cliente de Telegram, intenciones y textos de ayuda.
+- `manual.py`: los temas de `/manual` (texto para usuarios no técnicos; si cambias un comando, actualiza aquí también).
 - Prueba local: define las variables y ejecuta `python servidor.py` (requiere `requirements.txt`).
   Usa un bot de pruebas: dos programas con el mismo token se pelean.
   Con el modo ahorro la central le cambia el webhook al bot; si pruebas en tu PC con el token real, **le quitas el webhook a la central de Railway** y deja de recibir mensajes.

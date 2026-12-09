@@ -21,6 +21,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import manual as MANUAL
 from motor import (API, ErrorTelegram, Formateador, KB, SISTEMA_IA, _norm, _fmt_dur, _limpiar_rutas,
                    etapa_desde_logs, numeros_caso, puntuar, mejor_faq)
 
@@ -77,6 +78,7 @@ def sanear_snap(s) -> dict:
         "log_lote": [{"n": _ent(e.get("n")), "t": _flt(e.get("t")), "level": _txt(e.get("level"), 8), "msg": _limpiar_rutas(_txt(e.get("msg"), 300))}
                      for e in dicts("log_lote", 400) if _ent(e.get("n")) > 0],
         "ruta_descargas": _limpiar_rutas(_txt(s.get("ruta_descargas"), 200)),
+        "causa_parada": _limpiar_rutas(_txt(s.get("causa_parada"), 300)),   # Armador 3.15: por qué se detuvo el robot (vacío si lo detuvo el usuario)
     }
 
 def snap_vacia():
@@ -109,6 +111,10 @@ ZONA_DEFECTO = "America/Bogota"     # la central corre en un servidor de otro pa
 SILENCIO_DESDE = 22                # horario de silencio: de 10 p. m. ...
 SILENCIO_HASTA = 6                 # ... a 6 a. m. (solo llegan los avisos graves; lo demás se junta en un resumen al terminar)
 MAX_ERR_AV = 400                # errores ya avisados que se recuerdan por PC (para no repetir el aviso)
+ERROR_REPETIDO_S = 3600         # el mismo error del mismo caso (aunque cambie un poco el texto) no se vuelve a avisar antes de 1 hora, aunque la corrida se reinicie
+TOPE_AVISOS_PC = 5              # avisos de error/advertencia que un PC puede mandar...
+VENTANA_AVISOS_S = 600          # ...dentro de 10 minutos; al pasarse, el bot avisa UNA vez y calla ese tipo de aviso del PC...
+SILENCIO_AVISOS_S = 1800        # ...por 30 minutos
 MAX_RETENIDOS = 80                 # avisos que se guardan durante el silencio (los más antiguos se descartan)
 MAX_DOCS_RETENIDOS = 12
 REPO_ARMADOR_DEFECTO = "Cartera-SNet/ArmadorEsculapioTelegram"   # donde se publican las versiones del Armador (releases)
@@ -215,6 +221,10 @@ def _clave_error(e) -> str:
     """Identifica un error de un PC (caso + motivo) para no avisarlo dos veces."""
     return (str(e.get("caso", "")) + "|" + str(e.get("motivo", ""))[:80])[:120]
 
+def _clave_error_estable(e) -> str:
+    """Igual, pero sin contar números ni más de 40 letras del motivo: el mismo error con el texto un poco distinto cuenta como el mismo."""
+    return (str(e.get("caso", "")) + "|" + re.sub(r"\d+", "#", str(e.get("motivo", "")))[:40])[:80]
+
 class Pc:
     def __init__(self, nombre):
         self.nombre = nombre
@@ -263,6 +273,8 @@ class Central:
         self._pend_detener = {}
         self._pend_nombre = {}                                          # /renombrar paso a paso: chat → {"fase": "nombre"|"confirmar", "viejo", "nuevo", "t"}
         self._pend_reanudar = {}                                   # chat → (hora, nombre del PC, «reanudar» | «reiniciar»): esperando que pulse «Sí»
+        self._err_av_hora = {}                                     # (PC, error estable) → hora del último aviso (tope de 1 aviso por hora, aunque la corrida se reinicie)
+        self._avs_pc = {}                                          # PC → {"t": horas de los últimos avisos, "hasta": hasta cuándo está callado por exceso}
         self.n_recuperados = 0
         _fijar_zona(cfg.get("zona_horaria"))
         self.retenidos, self.ret_docs, self.ret_omitidos = [], [], 0    # avisos guardados durante el horario de silencio
@@ -799,7 +811,7 @@ class Central:
                     {"command": "borrar", "description": "Quitar un PC de la lista"}, {"command": "renombrar", "description": "Cambiar el nombre de un PC"}, {"command": "cantidad", "description": "Descargas de cada PC (hoy, ayer, mes…)"}, {"command": "log", "description": "Registro (log) de todos los PC"},
                     {"command": "terminados", "description": "PC terminados (también los quitados)"}, {"command": "pendientes", "description": "Excel de casos por volver a cargar"},
                     {"command": "reanudar", "description": "Retomar un PC donde quedó"}, {"command": "reiniciar", "description": "Reiniciar un PC pegado"}, {"command": "pantalla", "description": "Foto de la pantalla de un PC"}, {"command": "version", "description": "Versión del Armador en cada PC"},
-                    {"command": "avisos", "description": "Silenciar o activar avisos (todos o un PC)"}, {"command": "ayuda", "description": "Qué puedo preguntar"}]}, timeout=15)
+                    {"command": "avisos", "description": "Silenciar o activar avisos (todos o un PC)"}, {"command": "manual", "description": "Manual del bot, explicado paso a paso"}, {"command": "ayuda", "description": "Qué puedo preguntar"}]}, timeout=15)
             except ErrorTelegram:
                 pass
             return True, f"Conectado como @{me.get('username')}"
@@ -1686,6 +1698,35 @@ class Central:
         out = "\n".join(L)
         return out[:3900]
 
+    def _error_ya_avisado(self, pc, e) -> bool:
+        """True si ese error de ese PC ya se avisó hace menos de 1 hora (aunque la corrida se haya reiniciado). Si no, lo anota como avisado ahora."""
+        ahora = self.ahora()
+        k = (pc.nombre, _clave_error_estable(e))
+        t = self._err_av_hora.get(k)
+        if t is not None and ahora - t < ERROR_REPETIDO_S:
+            return True
+        self._err_av_hora[k] = ahora
+        if len(self._err_av_hora) > 2000:                       # limpieza: se olvidan los de más de 1 hora
+            self._err_av_hora = {kk: tt for kk, tt in self._err_av_hora.items() if ahora - tt < ERROR_REPETIDO_S}
+        return False
+
+    def _tope_avisos(self, pc, prefijo) -> bool:
+        """¿Puede este PC mandar otro aviso de error/advertencia ahora? Máximo TOPE_AVISOS_PC en VENTANA_AVISOS_S; al pasarse manda UN mensaje
+        («hay muchos avisos repetidos») y calla esos avisos de ese PC por SILENCIO_AVISOS_S. No pierde nada: todo sigue en /errores y /log."""
+        ahora = self.ahora()
+        d = self._avs_pc.setdefault(pc.nombre, {"t": [], "hasta": 0.0})
+        if ahora < d["hasta"]:
+            return False
+        d["t"] = [t for t in d["t"] if ahora - t <= VENTANA_AVISOS_S]
+        if len(d["t"]) >= TOPE_AVISOS_PC:
+            d["hasta"], d["t"] = ahora + SILENCIO_AVISOS_S, []
+            self.notificar(prefijo + f"🔇 Hay muchos avisos repetidos de este PC; los dejo en silencio por {SILENCIO_AVISOS_S // 60} minutos para no llenarte el chat. "
+                           "No se pierde nada: pregunta «errores de " + _codigo_pc(pc.nombre) + "» o pide su /log. Si el problema sigue, revisa ese PC (/pantalla).",
+                           botones=self._teclado_silenciar(pc))
+            return False
+        d["t"].append(ahora)
+        return True
+
     def _avisar_una_vez(self, clave, texto, cada_s=3600):
         """Avisos de ID repetido: el mismo PC reintenta cada pocos segundos, no se manda el mismo aviso más de una vez por hora."""
         ahora = self.ahora()
@@ -1897,6 +1938,10 @@ class Central:
             contestar("Avisos activados" if self.avisos_activos else "Avisos silenciados")
             texto, kb = self._avisos_menu()
             self._enviar(chat, ("🔔 Avisos automáticos activados." if self.avisos_activos else "🔕 Avisos automáticos silenciados (sigo respondiendo tus preguntas).") + "\n\n" + texto, kb)
+            return
+        mm = re.fullmatch(r"mn:([a-z]{2,12})", datos)
+        if mm:                                                     # 📖 tema del manual
+            self._boton_manual(chat, mm.group(1), contestar)
             return
         ml = re.fullmatch(r"lp:(t|h|a|s|m|d):([0-9a-f]{6}|todos)", datos)
         if ml:                                                     # 📄 periodo elegido del registro
@@ -2131,6 +2176,8 @@ class Central:
             cmd, arg = self._comando(t)
             return self._por_comando(chat, cmd, arg)
         n = _norm(t)
+        if n in ("manual", "ver manual", "el manual", "manual de usuario", "manual del bot", "instrucciones", "guia", "guia de uso", "como se usa", "como funciona el bot"):
+            return self._cmd_manual(chat, "")
         r = self._ajustes_por_texto(n)
         if r:
             return r
@@ -2140,6 +2187,8 @@ class Central:
         n_arg = _norm(arg)
         if cmd in ("start", "ayuda", "help", "menu"):
             return self._r_ayuda()
+        if cmd in ("manual", "guia", "instrucciones", "manualdeusuario"):
+            return self._cmd_manual(chat, arg)
         if cmd == "vincular":
             return "Este chat ya está vinculado ✅"
         if cmd in ("vinculados", "chats"):
@@ -2757,6 +2806,41 @@ class Central:
             l.append("\n(Todos están fijos por la variable CHATS_AUTORIZADOS.)")
         return "\n".join(l)
 
+    def _cmd_manual(self, chat, arg):
+        """/manual: índice con botones; /manual TEMA (número o palabra): ese tema; /manual todo: todos los temas seguidos."""
+        a = _norm(arg or "").strip()
+        if not a:
+            self._teclado_resp = MANUAL.botones()
+            return MANUAL.INDICE
+        if a in ("todo", "todos", "completo", "entero", "todo el manual"):
+            return self._manual_todo(chat)
+        clave = MANUAL.buscar(a)
+        if clave:
+            self._teclado_resp = MANUAL.botones_tema()
+            return MANUAL.texto_de(clave)
+        self._teclado_resp = MANUAL.botones()
+        return "No encontré ese tema 🤔. Elige uno de la lista:\n\n" + MANUAL.INDICE
+
+    def _manual_todo(self, chat):
+        """Manda todos los temas, uno tras otro (cada uno es un mensaje); devuelve el último mensaje con el botón del índice."""
+        for _k, _n, _t, _p, texto in MANUAL.TEMAS:
+            self._enviar(chat, texto)
+        self._teclado_resp = MANUAL.botones_tema()
+        return "📖 Fin del manual. Escribe /manual cuando quieras volver a verlo, o toca el botón."
+
+    def _boton_manual(self, chat, clave, contestar):
+        contestar("Mandando todo el manual…" if clave == "todo" else "")
+        if clave == "indice":
+            self._enviar(chat, MANUAL.INDICE, MANUAL.botones())
+        elif clave == "todo":
+            ultimo = self._manual_todo(chat)
+            kb, self._teclado_resp = self._teclado_resp, None
+            self._enviar(chat, ultimo, kb)
+        elif MANUAL.texto_de(clave):
+            self._enviar(chat, MANUAL.texto_de(clave), MANUAL.botones_tema())
+        else:
+            self._enviar(chat, MANUAL.INDICE, MANUAL.botones())
+
     def _r_ayuda(self):
         tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
         lim = int(self.cfg.get("ocultar_terminados_min", OCULTAR_TERMINADOS_MIN) or 0)
@@ -2779,6 +2863,7 @@ class Central:
                 "/vinculados — qué chats reciben los avisos y si se conservan al actualizar\n"
                 "/version — qué versión del Armador tiene cada PC y si hay una nueva (yo aviso solo cuando sale una)\n"
                 f"/avisos — silenciar o activar los avisos, de todos los PC o de uno solo, con botones (el aviso de cada error también trae «🔕 Silenciar este PC»). /avisos N — cuántos avisos se mandan por PC con problema antes del último (ahora: {tope})\n"
+                "/manual — el manual del bot explicado paso a paso (qué significa cada mensaje, cómo silenciar, cómo controlar un PC, qué hacer si algo falla), por temas con botones\n"
                 "/ayuda — este mensaje\n\n"
                 "También puedes escribirme con tus palabras (ej. «cómo van todos», «pásame el Excel de SNET018»).\n"
                 "Otros comandos: /pcs /errores /faltantes /pendientes /caso N /excel /log /detener /avisos on|off")
@@ -3398,6 +3483,9 @@ class Central:
                 nuevos.append(e)
         del vistos[:-MAX_ERR_AV]
         av["n_err"] = len(errs)
+        nuevos = [e for e in nuevos if not self._error_ya_avisado(pc, e)]      # el mismo error no se repite en 1 hora, aunque el PC reinicie la corrida
+        if nuevos and not self._tope_avisos(pc, p):            # demasiados avisos seguidos de este PC: se callan (un solo mensaje lo explica)
+            nuevos = []
         if nuevos:                                             # ❌ errores nuevos
             if len(nuevos) <= 3:
                 for e in nuevos:
@@ -3412,8 +3500,9 @@ class Central:
         if len(adv) > av["n_adv"]:                             # ⚠️ advertencias nuevas
             nuevos = adv[av["n_adv"]:]
             av["n_adv"] = len(adv)
-            self.notificar(p + "⚠️ " + "\n⚠️ ".join(f"caso {a['caso']}: {_limpiar_rutas(a['detalle'])[:150]}" for a in nuevos[:3])
-                           + (f"\n…y {len(nuevos) - 3} más." if len(nuevos) > 3 else ""))
+            if self._tope_avisos(pc, p):
+                self.notificar(p + "⚠️ " + "\n⚠️ ".join(f"caso {a['caso']}: {_limpiar_rutas(a['detalle'])[:150]}" for a in nuevos[:3])
+                               + (f"\n…y {len(nuevos) - 3} más." if len(nuevos) > 3 else ""))
 
         cada = int(self.cfg.get("avisar_cada_casos") or 0)
         if running and cada and n["procesados"] - av["ult_n"] >= cada:   # 📊 avance cada N
@@ -3495,6 +3584,8 @@ class Central:
         if detenida or incompleta:
             titulo = "🛑 corrida detenida." if detenida else f"⛔ corrida INTERRUMPIDA antes de terminar (quedó en el caso {snap.get('caso_actual') or '?'}). Revisa ese PC."
             partes = [p + titulo, self.f._linea_estado(snap, n)]
+            if snap.get("causa_parada"):                       # Armador 3.15: el robot dice por qué se detuvo (si lo detuvo una persona, viene vacío)
+                partes.append("Motivo: " + snap["causa_parada"] + ".")
             if dur:
                 partes.append(dur + ".")
             if snap["errores"]:

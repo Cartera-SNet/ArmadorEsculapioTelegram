@@ -20,7 +20,7 @@ LO QUE NECESITAS
 PASO A PASO (método GitHub)
 ---------------------------
 1) Crea un repositorio PRIVADO en GitHub y sube el CONTENIDO de la carpeta
-   Armador_Central (servidor.py, central.py, motor.py, requirements.txt, Procfile,
+   Armador_Central (servidor.py, central.py, motor.py, manual.py, requirements.txt, Procfile,
    .python-version). NO subas VARIABLES_RAILWAY.txt: tiene el token.
 2) En Railway: New Project -> Deploy from GitHub repo -> elige ese repositorio.
    Railway detecta Python solo y usa el Procfile para arrancar.
@@ -176,6 +176,17 @@ NOVEDADES v2.8
 - /renombrar CODIGO NOMBRE NUEVO  (ej.: /renombrar SNET107 SNET107 - Victor): cambia como se ve y se registra un PC sin tocar el ejecutable
   ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
 - Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
+
+NOVEDADES v2.15 (incluye todo lo de 2.14.1)
+---------------
+- NUEVO /manual: el manual del bot dentro de Telegram, por temas con botones (13 temas: que hace el bot, que significa cada mensaje, ver los PC,
+  silenciar, controlar un PC, errores y pendientes, registro, descargas, Excel, lista de PC, versiones, escribir con tus palabras, problemas comunes).
+  Tambien /manual 5, /manual control, /manual todo, o escribir "manual". Archivo nuevo: manual.py (subelo junto con los demas).
+- Tope contra mensajes repetidos: el mismo error del mismo caso se avisa UNA vez por hora aunque el PC reinicie la corrida; y si un PC manda mas de 5
+  avisos de error/advertencia en 10 minutos, el bot manda un solo mensaje de "muchos avisos repetidos" y calla ese PC por 30 minutos (todo sigue en /errores y /log).
+- El aviso de "corrida detenida / interrumpida" trae "Motivo: ..." cuando el Armador 3.15 se detuvo por una causa real.
+- Solo cambia el bot; el Armador 3.15 se publica aparte. Orden: primero el bot (git push), despues el release.
+- PUBLICAR: git add -A / git commit -m "Central 2.15: /manual en Telegram, tope de avisos repetidos y motivo real de la parada" / git push; comprobar /salud con "version": "2.15".
 
 NOVEDADES v2.14.1 (incluye todo lo de 2.14)
 ---------------

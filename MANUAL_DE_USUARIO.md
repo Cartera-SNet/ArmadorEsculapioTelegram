@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.15)
+# Manual de usuario — Central de Armador de Casos (versión 2.16)
 
 ## Qué es
 
@@ -6,12 +6,25 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.15) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.16) en Railway
+
+**Qué cambia en 2.16 (incluye todo lo de 2.15) — solo el bot; no hace falta actualizar el Armador:**
+1. **Nuevo comando `/infopcregistrados`** (también sirven `/pcregistrados`, `/registrados` e `/infopc`). Muestra **todos los PC registrados, tengan o no un proceso corriendo**, incluso los que ya terminaron y no salen en `/estado`. De cada uno dice el estado, la versión del Armador, cuándo se vio por última vez y si tiene avisos 🔔 o está silenciado 🔕. **Debajo hay un botón por PC para silenciarlo o «volver a avisar»**, y uno para «Volver a avisar de TODOS». Úsalo cuando silenciaste un PC y, al terminar su proceso, ya no lo encuentras para quitarle el silencio. Al tocar un botón, el bot confirma y muestra la lista actualizada. El silencio se guarda: no se pierde si el bot se reinicia.
+2. **`/avisos` también muestra los PC silenciados que ya terminaron**, con su botón «🔔 Volver a avisar de …» (antes solo mostraba los que salen en `/estado`).
+3. El `/manual` del bot (temas «Silenciar avisos» y «Lista de PC») explica el comando nuevo.
+4. **Compatible con el Armador 3.16** (se publica aparte, con su release). El bot no necesita ningún cambio para sus avisos nuevos: un caso con «DESCARGA INCOMPLETA» o con «ERROR DE BASE DE DATOS» sale como cualquier caso con advertencia (⚠️) en `/advertencias`. El `/manual` (temas «Versiones» y «Problemas comunes») ya lo explica. **Orden: primero el bot (`git push`), después el release del Armador 3.16.**
+
+**Cómo publicar 2.16:** `git add -A`, `git commit -m "Central 2.16: /infopcregistrados para activar o silenciar avisos de cualquier PC"`, `git push`; comprobar que `/salud` diga `"version": "2.16"`. En Telegram escribe `/infopcregistrados`: debe salir la lista de PC con botones.
+
+## Publicación anterior (2.15)
+
 
 **Qué cambia en 2.15 (incluye todo lo de 2.14.1) — solo el bot; el Armador 3.15 se publica aparte, con su propio release. Orden: primero el bot (`git push`), después el release del Armador:**
 1. **Nuevo comando `/manual`: el manual completo dentro de Telegram.** Escribe `/manual` (o toca «Manual del bot» en el menú azul) y salen 13 temas como botones: qué hace el bot, qué significa cada mensaje, ver los PC, silenciar avisos, controlar un PC, errores y pendientes, registro, descargas, Excel, lista de PC, versiones, escribir con tus palabras y problemas comunes. Cada tema explica qué hace, cuándo usarlo y qué pasa al usarlo. También: `/manual 5`, `/manual control`, `/manual todo` (manda todos los temas seguidos) o escribir «manual». **Hay un archivo nuevo, `manual.py`: súbelo junto con los demás (el `git add -A` ya lo incluye).**
 2. **Tope contra mensajes repetidos.** (a) El mismo error del mismo caso se avisa **una sola vez por hora**, aunque el PC reinicie la corrida o el texto cambie un poco (antes, si el Armador reiniciaba la corrida, el bot volvía a avisar lo mismo). (b) Si un PC manda **más de 5 avisos de error o advertencia en 10 minutos**, el bot manda **un solo mensaje** («🔇 Hay muchos avisos repetidos de este PC…») y calla esos avisos de ese PC por 30 minutos. No se pierde nada: todo sigue en `/errores` y `/log`. Los demás PC no se afectan.
 3. **El aviso de «🛑 corrida detenida» / «⛔ interrumpida» trae «Motivo: …»** cuando el robot (Armador 3.15) se detuvo por una causa real (por ejemplo «Esculapio se cerró o no aparece durante la descarga»). Si lo detuvo una persona, no trae esa línea. Con un Armador anterior todo sigue igual.
+4. **Aviso «🔒 la pantalla está bloqueada; el robot espera».** Si Windows se bloquea en un PC mientras el robot trabaja (Armador 3.15), el robot espera quieto y el bot te avisa **una sola vez** por bloqueo (y como máximo una vez cada 30 minutos por PC). Mientras esté bloqueado no manda además la alerta «sin avance». Si pasan 30 minutos sin desbloquear, el robot se detiene y el aviso de «🛑 corrida detenida» trae el motivo. Hay que ir al PC y desbloquearlo.
+5. **Avisos de «Esculapio mostró un error de ODBC».** Con el Armador 3.15, si Esculapio muestra un cuadro de error (por ejemplo de ODBC), el robot lo cierra con Enter y sigue; el caso queda con una advertencia (⚠️) con el texto del cuadro. Si el mismo cuadro sale más de 3 veces en un caso, ese caso queda con error. No hace falta cambiar nada en el bot para esto: usa los avisos que ya existen.
 
 **Cómo publicar 2.15:** `git add -A`, `git commit -m "Central 2.15: /manual en Telegram, tope de avisos repetidos y motivo real de la parada"`, `git push`; comprobar que `/salud` diga `"version": "2.15"`. En Telegram escribe `/manual`: deben salir los botones.
 

@@ -28,6 +28,7 @@ Tip: el menú azul «Menú» de abajo a la izquierda en Telegram lista todos los
 ❌ «caso 123456 (CIB): motivo» — ese caso falló. Trae el botón «🔕 Silenciar este PC». Cada error se avisa UNA sola vez por hora; si un PC manda demasiados seguidos, el bot los junta en un solo mensaje (ver tema «Silenciar»).
 ⚠️ «caso N: …» — el caso se armó, pero con algo que revisar (por ejemplo un documento que no se encontró).
 🚨 «sin avance hace X min» — el PC lleva varios minutos sin hacer nada nuevo (por defecto 5). 🐢 «lleva X en el mismo caso» — trabaja pero no avanza. Puede estar pegado: mira su /pantalla y, si hace falta, /reiniciar.
+🔒 «la pantalla está bloqueada; el robot espera» — alguien bloqueó Windows en ese PC (o se bloqueó sola). El robot se queda quieto, sin tocar nada, y sigue solo con el mismo caso cuando desbloqueen. Se avisa UNA sola vez por bloqueo. Si pasan 30 minutos, el robot se detiene y el aviso de 🛑 trae el motivo.
 ✅ «retomó actividad» — el PC que estaba quieto volvió a avanzar.
 🔌 «dejó de reportar» — el PC se apagó, perdió internet o cerraron el programa. Si dejó una corrida sin terminar, el bot insiste unas cuantas veces y luego manda un 🚨 ÚLTIMO AVISO.
 ✅ «volvió a reportar» — ese PC regresó.
@@ -57,6 +58,7 @@ También puedes escribir normal: «cómo van todos», «cómo va SNET018», «qu
 """🔕 SILENCIAR AVISOS Y HORARIO DE NOCHE
 
 /avisos — te muestra botones para: 🔕 silenciar TODOS los avisos, 🔔 activarlos otra vez, o silenciar/activar un PC concreto. Los PC silenciados salen con «🔕 sin avisos» en /estado.
+/infopcregistrados — la lista de TODOS los PC registrados, estén o no con un proceso corriendo (también los que ya terminaron y no salen en /estado). De cada uno dice su estado, su versión del Armador y si tiene avisos 🔔 o está silenciado 🔕, y trae un botón por PC para silenciarlo o volver a avisar, y otro para volver a avisar de todos. Úsalo cuando silenciaste un PC y, al terminar su proceso, ya no lo encuentras en /avisos.
 Qué pasa al silenciar: el bot NO te manda nada automático (ni errores, ni caídas, ni el resumen final) de lo silenciado, pero sigue respondiendo cuando TÚ le preguntas. Los demás PC siguen avisando normal.
 Atajo: en cada aviso de error, el botón «🔕 Silenciar este PC». Para volver: «🔔 Volver a avisar de este PC».
 Escrito: «silencia los avisos» / «activa los avisos».
@@ -147,6 +149,7 @@ Cuando un PC termina o se detiene, el bot también te manda su reporte automáti
 /borrar — quita de /estado los PC terminados y los que completaron sin confirmar. Un PC que está trabajando NUNCA se borra.
 /borrar SNET018 — quita solo ese PC (también el botón 🗑 Borrar). Si un PC no reporta hace rato, antes te pide confirmación. Si el PC sigue encendido, vuelve a aparecer solo.
 /renombrar — cambia el nombre con que se ve un PC (por ejemplo «SNET107 - Victor»). Es paso a paso, con botones. El código (SNET107) NO se puede cambiar: es la identidad del PC. No toca el programa del PC.
+/infopcregistrados — todos los PC registrados (con o sin proceso), con su estado, su versión y sus avisos 🔔/🔕; desde ahí también se activan o silencian los avisos de cada PC.
 /olvidar NOMBRE COMPLETO — saca un PC de la lista de verdad y te da el comando para borrarlo también de la base de datos (solo para casos raros).
 
 Chats: /vinculados muestra quién recibe los avisos; /desvincular saca ESTE chat (dejas de recibirlos).
@@ -163,7 +166,8 @@ Qué hace falta de versión para cada cosa:
 • Control de descargas (/cantidad): Armador 3.3 o más nuevo.
 • Cuánto falta preciso: 3.8 o más nuevo.
 • Registro general (/log), /reanudar, /reiniciar, /pantalla y /pendientes: 3.14 o más nuevo.
-• Motivo real de una parada y vigilancia de Esculapio: 3.15 o más nuevo."""),
+• Motivo real de una parada y vigilancia de Esculapio: 3.15 o más nuevo.
+• Recuperación de ventanas que quedan abiertas («Reportes», Soportes) y casos con «descarga incompleta» armados con advertencia: 3.16 o más nuevo."""),
 
 ("texto", "12", "💬 Escribir con tus palabras", ("preguntar", "palabras", "texto", "ia", "natural"),
 """💬 ESCRIBIR CON TUS PALABRAS
@@ -186,6 +190,9 @@ Si la central tiene una clave de inteligencia artificial, también contesta preg
 • «Un PC no aparece»: su Armador debe estar abierto, con internet y con la conexión a Telegram configurada. Si es nuevo, aparece solo cuando reporta por primera vez.
 • «Un PC sale 🔌 sin reportar»: se apagó, perdió internet o cerraron el programa. Revisa el PC; cuando regrese el bot avisa «volvió a reportar».
 • «Un PC está 🚨 sin avance»: mira su /pantalla. Si Esculapio está bien pero el robot no se mueve, /reiniciar. Si Esculapio se cerró, ábrelo, inicia sesión y usa /reanudar.
+• «🔒 La pantalla está bloqueada»: ve al PC y desbloquéalo (el robot no puede escribir la contraseña). Apenas se desbloquee, sigue solo. Para que no vuelva a pasar, en Windows pon «Requerir inicio de sesión: Nunca» y quita el protector de pantalla con contraseña (si la empresa lo exige, no se puede cambiar).
+• «⚠️ Esculapio mostró un error de ODBC… lo cierro con Enter»: Esculapio mostró un cuadro de error de conexión con su base de datos y el robot lo cerró y siguió (Armador 3.15). Si sale muchas veces seguidas, el caso queda con error y el robot se detiene: revisa la red y la conexión de Esculapio en ese PC.
+• «⚠️ DESCARGA INCOMPLETA» en un caso (Armador 3.16): Esculapio no avisó que terminó en 15 minutos; el robot armó lo que alcanzó a bajar y el caso quedó con advertencia. Abre ese caso (/caso o el número) y revisa que no falte ningún soporte. Si no bajó nada, queda con error y se descarga de nuevo al reanudar.
 • «Se detuvo y no sé por qué»: el aviso 🛑 trae el motivo. Si hace falta más detalle, /log NOMBRE hoy.
 • «Me llegó el mismo error muchas veces»: el bot limita las repeticiones; si pasa, avísale al soporte con una captura y el log del PC.
 • «Una orden (detener, reanudar…) no llegó»: el PC debe estar encendido y reportando. Las órdenes tardan hasta ~10 segundos. Las confirmaciones vencen (60 s detener, 2 min reanudar/reiniciar): si venció, pídela otra vez.

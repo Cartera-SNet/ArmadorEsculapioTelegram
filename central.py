@@ -79,6 +79,7 @@ def sanear_snap(s) -> dict:
                      for e in dicts("log_lote", 400) if _ent(e.get("n")) > 0],
         "ruta_descargas": _limpiar_rutas(_txt(s.get("ruta_descargas"), 200)),
         "causa_parada": _limpiar_rutas(_txt(s.get("causa_parada"), 300)),   # Armador 3.15: por qué se detuvo el robot (vacío si lo detuvo el usuario)
+        "pantalla_bloqueada": bool(s.get("pantalla_bloqueada")),            # Armador 3.15: Windows está bloqueada y el robot espera quieto
     }
 
 def snap_vacia():
@@ -115,6 +116,7 @@ ERROR_REPETIDO_S = 3600         # el mismo error del mismo caso (aunque cambie u
 TOPE_AVISOS_PC = 5              # avisos de error/advertencia que un PC puede mandar...
 VENTANA_AVISOS_S = 600          # ...dentro de 10 minutos; al pasarse, el bot avisa UNA vez y calla ese tipo de aviso del PC...
 SILENCIO_AVISOS_S = 1800        # ...por 30 minutos
+BLOQUEO_AVISO_S = 1800          # «🔒 pantalla bloqueada»: un solo aviso por bloqueo, y no más de uno cada 30 minutos por PC (aunque la bloqueen y desbloqueen seguido)
 MAX_RETENIDOS = 80                 # avisos que se guardan durante el silencio (los más antiguos se descartan)
 MAX_DOCS_RETENIDOS = 12
 REPO_ARMADOR_DEFECTO = "Cartera-SNet/ArmadorEsculapioTelegram"   # donde se publican las versiones del Armador (releases)
@@ -275,6 +277,7 @@ class Central:
         self._pend_reanudar = {}                                   # chat → (hora, nombre del PC, «reanudar» | «reiniciar»): esperando que pulse «Sí»
         self._err_av_hora = {}                                     # (PC, error estable) → hora del último aviso (tope de 1 aviso por hora, aunque la corrida se reinicie)
         self._avs_pc = {}                                          # PC → {"t": horas de los últimos avisos, "hasta": hasta cuándo está callado por exceso}
+        self._bloq_av = {}                                         # PC → hora del último aviso de «pantalla bloqueada»
         self.n_recuperados = 0
         _fijar_zona(cfg.get("zona_horaria"))
         self.retenidos, self.ret_docs, self.ret_omitidos = [], [], 0    # avisos guardados durante el horario de silencio
@@ -805,7 +808,7 @@ class Central:
             self.estado.update(conectado=True, bot="@" + (me.get("username") or ""), ultimo_error="")
             try:
                 self.api.llamar("setMyCommands", {"commands": [
-                    {"command": "estado", "description": "Cómo van todos los PC"}, {"command": "pcs", "description": "PC conectados"},
+                    {"command": "estado", "description": "Cómo van todos los PC"}, {"command": "pcs", "description": "PC conectados"}, {"command": "infopcregistrados", "description": "Todos los PC registrados y sus avisos"},
                     {"command": "errores", "description": "Errores de la corrida"}, {"command": "faltantes", "description": "Casos sin HS/OGA"},
                     {"command": "excel", "description": "Pedir el Excel"}, {"command": "detener", "description": "Detener un PC"},
                     {"command": "borrar", "description": "Quitar un PC de la lista"}, {"command": "renombrar", "description": "Cambiar el nombre de un PC"}, {"command": "cantidad", "description": "Descargas de cada PC (hoy, ayer, mes…)"}, {"command": "log", "description": "Registro (log) de todos los PC"},
@@ -1230,16 +1233,18 @@ class Central:
         """/avisos: estado de los avisos y botones para silenciar o activar todos, o uno solo (sin escribir nada)."""
         tope = max(2, int(self.cfg.get("max_avisos_off") or MAX_AVISOS_DEFECTO))
         visibles = self._orden_pcs(p for p in self.pcs.values() if not p.oculto)
-        mudos = [p for p in visibles if p.silenciado]
+        mudos = [p for p in self._orden_pcs(self.pcs.values()) if p.silenciado]          # también los que ya terminaron y no salen en /estado
+        ocultos_mudos = [p for p in mudos if p.oculto]
         L = [f"Avisos automáticos: {'🔔 activados' if self.avisos_activos else '🔕 silenciados (de todos los PC)'}."]
         if mudos and self.avisos_activos:
             L.append("🔕 Sin avisos de: " + ", ".join(_nombre_corto(p.nombre) for p in mudos) + ".")
+            L.append("(Ver todos los PC registrados, con o sin proceso, y activar sus avisos: /infopcregistrados)")
         L.append("Toca un botón para cambiarlo. Los PC siguen trabajando igual; solo dejo de avisar, y sigo respondiendo lo que me preguntes.")
         L.append(f"(De cada PC con problema mando hasta {tope} avisos y luego un ÚLTIMO AVISO. Para cambiar ese número: /avisos 20.)")
         filas = [[{"text": "🔕 Silenciar los de TODOS los PC" if self.avisos_activos else "🔔 Volver a activar los avisos",
                    "callback_data": "avs:off" if self.avisos_activos else "avs:on"}]]
         if self.avisos_activos:
-            for p in visibles:
+            for p in visibles + ocultos_mudos:
                 filas.append([{"text": ("🔔 Volver a avisar de " if p.silenciado else "🔕 Silenciar solo ") + _nombre_corto(p.nombre)[:36],
                                "callback_data": f"pc:{'av' if p.silenciado else 'sl'}:{_id_pc(p.nombre)}"}])
         return "\n".join(L), filas
@@ -1250,6 +1255,37 @@ class Central:
         if pc.silenciado:
             return [[{"text": "🔔 Volver a avisar de este PC", "callback_data": f"pc:av:{ident}"}]]
         return [[{"text": "🔕 Silenciar este PC", "callback_data": f"pc:sl:{ident}"}]]
+
+    def _cmd_registrados(self):
+        """/infopcregistrados: TODOS los PC que conoce el bot (con o sin proceso, mostrados u ocultos), con su estado, su versión y si tienen avisos
+        o están silenciados, y un botón por PC para silenciar / volver a avisar. Sirve cuando /avisos no ofrece un PC porque no tiene proceso."""
+        todos = self._orden_pcs(self.pcs.values())
+        if not todos:
+            return ("Todavía no hay ningún PC registrado. En cada PC: botón Telegram → URL de la central, clave y un nombre (ej. «Valle 1»).")
+        iconos = {g[0]: (g[1], g[3]) for g in GRUPOS}
+        mudos = [p for p in todos if p.silenciado]
+        L = [f"🗂 PC registrados ({len(todos)}) — con o sin proceso corriendo",
+             ("🔕 Silenciados: " + ", ".join(_nombre_corto(p.nombre) for p in mudos) + "." if mudos else "🔔 Ninguno está silenciado: de todos te llegan los avisos."),
+             "🔔 = te aviso de ese PC · 🔕 = no te aviso (ni errores ni caídas ni su resumen final)", ""]
+        filas = []
+        for p in todos:
+            ic, txt = iconos.get(self._estado_pc(p), ("🖥️", ""))
+            vista = ""
+            if p.last_seen is not None:
+                dt = _local(p.last_seen)
+                vista = " · visto " + (dt.strftime("%H:%M") if dt.date() == _local(self.ahora()).date() else dt.strftime("%d/%m %H:%M"))
+            L.append(f"{'🔕' if p.silenciado else '🔔'} {p.nombre} — {ic} {txt}" + (f" · v{p.version}" if p.version else "") + vista + (" · 🙈 oculto en /estado" if p.oculto else ""))
+            ident = _id_pc(p.nombre)
+            filas.append([{"text": "🔎 " + _codigo_pc(p.nombre)[:14], "callback_data": f"pc:d:{ident}"},
+                          {"text": ("🔔 Volver a avisar" if p.silenciado else "🔕 Silenciar") + " · " + _codigo_pc(p.nombre)[:14], "callback_data": f"pc:ka:{ident}"}])
+        if mudos:
+            filas.append([{"text": "🔔 Volver a avisar de TODOS", "callback_data": "pc:kt:todos"}])
+        ausentes = sorted(n for n in self.registrados if n not in self.pcs)
+        if ausentes:
+            L.append("\n📋 Registrados antes y quitados de la lista (reaparecen solos cuando su Armador vuelva a reportar): " + ", ".join(_nombre_corto(n) for n in ausentes[:12]) + (" …" if len(ausentes) > 12 else ""))
+        L.append("\nToca 🔔/🔕 para cambiar los avisos de ese PC. Los PC siguen trabajando igual; solo cambia si te aviso.")
+        self._teclado_resp = filas[:45] or None
+        return "\n".join(L)
 
     def _cmd_terminados(self):
         """/terminados: los PC que ya terminaron, también los que se quitaron de /estado (se guardan 24 h)."""
@@ -1947,7 +1983,7 @@ class Central:
         if ml:                                                     # 📄 periodo elegido del registro
             self._boton_log(chat, ml.group(1), ml.group(2), contestar)
             return
-        mp = re.fullmatch(r"pc:(d|x|s|y|n|xa|b|m|pe|rz|rr|pt|ry|rn|rs|nk|nc|sl|av|lg):([0-9a-f]{6}|todos)", datos)
+        mp = re.fullmatch(r"pc:(d|x|s|y|n|xa|b|m|pe|rz|rr|pt|ry|rn|rs|nk|nc|sl|av|lg|ka|kt):([0-9a-f]{6}|todos)", datos)
         if mp:
             self._boton_pc(chat, msg_id, mp.group(1), mp.group(2), contestar)
             return
@@ -1968,6 +2004,18 @@ class Central:
         if accion == "xa":
             contestar("Armando el Excel…")
             self._enviar(chat, self._r_excel_todos(chat))
+            return
+        if accion == "kt":                                         # 🔔 Volver a avisar de TODOS los PC silenciados (desde /infopcregistrados)
+            with self.lock:
+                n = 0
+                for p in self.pcs.values():
+                    if p.silenciado:
+                        p.silenciado = False
+                        n += 1
+                self._sucio = True
+            contestar("Listo")
+            texto = self._cmd_registrados()
+            self._enviar(chat, (f"🔔 Listo: vuelvo a avisarte de {n} PC." if n else "🔔 Ya estaban todos con avisos.") + "\n\n" + texto, self._teclado_resp)
             return
         if accion == "lg" and ident == "todos":                   # 👥 Todos, desde el menú de /log
             contestar()
@@ -2049,6 +2097,15 @@ class Central:
             contestar()
             texto, kb = self._log_periodos(pc)
             self._enviar(chat, texto, kb)
+        elif accion == "ka":                                       # 🔔/🔕 desde /infopcregistrados: cambia los avisos de ese PC y muestra la lista actualizada
+            with self.lock:
+                pc.silenciado = not pc.silenciado
+                self._sucio = True
+            contestar("Silenciado" if pc.silenciado else "Activado")
+            cab = (f"🔕 Listo: no te aviso más de «{_nombre_corto(pc.nombre)}»." if pc.silenciado
+                   else f"🔔 Listo: vuelvo a avisarte de «{_nombre_corto(pc.nombre)}».")
+            texto = self._cmd_registrados()
+            self._enviar(chat, cab + "\n\n" + texto, self._teclado_resp)
         elif accion in ("sl", "av"):                               # 🔕 silenciar / 🔔 volver a avisar de UN PC
             with self.lock:
                 pc.silenciado = accion == "sl"
@@ -2223,6 +2280,8 @@ class Central:
             return self._cmd_log(chat, arg)
         if cmd in ("terminados", "finalizados", "listos", "terminado"):
             return self._cmd_terminados()
+        if cmd in ("infopcregistrados", "infopcsregistrados", "pcregistrados", "pcsregistrados", "registrados", "infopc", "infopcs"):
+            return self._cmd_registrados()
         if cmd in ("pendientes", "pendiente", "reintentar", "fallidos"):
             return self._cmd_pendientes(chat, arg)
         if cmd in ("quedan", "faltan", "listapendientes"):                 # la lista de números en el chat que antes daba /pendientes
@@ -3509,7 +3568,17 @@ class Central:
             av["ult_n"] = n["procesados"]
             self.notificar(p + "📊 " + f._r_estado(snap) + (f"\n🏥 IPS: {_txt_ips(snap.get('ips_actual'))}" if _txt_ips(snap.get("ips_actual")) else ""))
 
-        if running:
+        if running and snap.get("pantalla_bloqueada"):         # 🔒 Windows bloqueada: el robot espera quieto; se avisa UNA vez por bloqueo
+            if not av.get("bloq"):
+                av["bloq"] = True
+                if ahora - self._bloq_av.get(pc.nombre, -1e9) >= BLOQUEO_AVISO_S:
+                    self._bloq_av[pc.nombre] = ahora
+                    self.notificar(f"🔒 {_nombre_corto(pc.nombre)}: la pantalla está bloqueada; el robot espera. Desbloquea el PC para que siga.",
+                                   grave=True, botones=self._teclado_acciones(pc))
+        else:
+            av["bloq"] = False
+
+        if running and not snap.get("pantalla_bloqueada"):     # con la pantalla bloqueada ya se avisó la causa: no se suma la alerta de «sin avance»
             self._vigilar_atasco(pc, snap, av, ahora)
 
         if era and not running:                                # 🏁 / 🛑 / ⛔ fin de la corrida

@@ -177,6 +177,18 @@ NOVEDADES v2.8
   ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
 - Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
 
+NOVEDADES v2.16 (incluye todo lo de 2.15)
+---------------
+- NUEVO /infopcregistrados (tambien /pcregistrados, /registrados, /infopc): la lista de TODOS los PC registrados, con o sin proceso corriendo y
+  tambien los que ya terminaron y no salen en /estado. De cada uno: estado, version del Armador, ultima vez visto y si tiene avisos (🔔) o esta
+  silenciado (🔕). Un boton por PC para silenciar / volver a avisar, y "Volver a avisar de TODOS". Resuelve: silenciar un PC, que termine su
+  proceso y ya no aparezca en /avisos.
+- /avisos ahora tambien muestra (y deja activar) los PC silenciados que ya terminaron.
+- /manual: temas "Silenciar avisos" y "Lista de PC" actualizados.
+- Compatible con el Armador 3.16 (se publica aparte, con su release): sus casos con "DESCARGA INCOMPLETA" o "ERROR DE BASE DE DATOS" salen como advertencias normales. El /manual (temas Versiones y Problemas comunes) lo explica.
+- Solo cambia el bot; no hace falta actualizar el Armador. Orden: primero el bot (git push), despues el release del Armador 3.16.
+- PUBLICAR: git add -A / git commit -m "Central 2.16: /infopcregistrados para activar o silenciar avisos de cualquier PC" / git push; comprobar /salud con "version": "2.16".
+
 NOVEDADES v2.15 (incluye todo lo de 2.14.1)
 ---------------
 - NUEVO /manual: el manual del bot dentro de Telegram, por temas con botones (13 temas: que hace el bot, que significa cada mensaje, ver los PC,
@@ -185,6 +197,7 @@ NOVEDADES v2.15 (incluye todo lo de 2.14.1)
 - Tope contra mensajes repetidos: el mismo error del mismo caso se avisa UNA vez por hora aunque el PC reinicie la corrida; y si un PC manda mas de 5
   avisos de error/advertencia en 10 minutos, el bot manda un solo mensaje de "muchos avisos repetidos" y calla ese PC por 30 minutos (todo sigue en /errores y /log).
 - El aviso de "corrida detenida / interrumpida" trae "Motivo: ..." cuando el Armador 3.15 se detuvo por una causa real.
+- Aviso unico "la pantalla esta bloqueada; el robot espera" (una vez por bloqueo, max. una cada 30 min por PC) cuando el Armador 3.15 reporta que Windows se bloqueo; no suma la alerta de "sin avance" mientras dure.
 - Solo cambia el bot; el Armador 3.15 se publica aparte. Orden: primero el bot (git push), despues el release.
 - PUBLICAR: git add -A / git commit -m "Central 2.15: /manual en Telegram, tope de avisos repetidos y motivo real de la parada" / git push; comprobar /salud con "version": "2.15".
 

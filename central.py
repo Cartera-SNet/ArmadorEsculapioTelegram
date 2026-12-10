@@ -25,7 +25,6 @@ import manual as MANUAL
 from motor import (API, ErrorTelegram, Formateador, KB, SISTEMA_IA, _norm, _fmt_dur, _limpiar_rutas,
                    etapa_desde_logs, numeros_caso, puntuar, mejor_faq)
 
-
 # ─────────────────────────────────────────────────────────────
 # Saneamiento de lo que manda un PC (por si llega algo raro o enorme)
 # ─────────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.16)
+# Manual de usuario — Central de Armador de Casos (versión 2.17)
 
 ## Qué es
 
@@ -6,7 +6,16 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.16) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.17) en Railway
+
+**Qué cambia en 2.17 (incluye todo lo de 2.16):**
+1. Con el **Armador 3.17**, al terminar o detener un proceso el Armador revisa las carpetas `empresa \ aseguradora \ caso`, deja **un solo Excel «listado_oficial_FECHA.xlsx»** afuera de las carpetas de las aseguradoras y mueve los Excel de resultados anteriores a la carpeta «Excel resultados parciales» (solo se crea si hay algo que mover). **El aviso final de Telegram suma una línea: «📋 Listado oficial: N casos en las carpetas · …por revisar».** Con un Armador anterior al 3.17 esa línea simplemente no sale.
+2. El `/manual` (tema «Versiones») dice desde qué versión del Armador existe el listado.
+3. **Orden: primero el bot (`git push`), después el release del Armador 3.17.**
+
+**Cómo publicar 2.17:** `git add -A`, `git commit -m "Central 2.17: aviso del listado oficial al terminar"`, `git push`; comprobar que `/salud` diga `"version": "2.17"`.
+
+## Publicación anterior (2.16)
 
 **Qué cambia en 2.16 (incluye todo lo de 2.15) — solo el bot; no hace falta actualizar el Armador:**
 1. **Nuevo comando `/infopcregistrados`** (también sirven `/pcregistrados`, `/registrados` e `/infopc`). Muestra **todos los PC registrados, tengan o no un proceso corriendo**, incluso los que ya terminaron y no salen en `/estado`. De cada uno dice el estado, la versión del Armador, cuándo se vio por última vez y si tiene avisos 🔔 o está silenciado 🔕. **Debajo hay un botón por PC para silenciarlo o «volver a avisar»**, y uno para «Volver a avisar de TODOS». Úsalo cuando silenciaste un PC y, al terminar su proceso, ya no lo encuentras para quitarle el silencio. Al tocar un botón, el bot confirma y muestra la lista actualizada. El silencio se guarda: no se pierde si el bot se reinicia.

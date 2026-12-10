@@ -177,6 +177,13 @@ NOVEDADES v2.8
   ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
 - Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
 
+NOVEDADES v2.17 (incluye todo lo de 2.16)
+---------------
+- Con el Armador 3.17: al terminar o detener un proceso, el aviso final de Telegram suma una linea "📋 Listado oficial: N casos en las carpetas · ... por revisar". Con un Armador anterior esa linea no sale.
+- /manual (tema Versiones): dice desde que version del Armador existe el listado oficial.
+- Orden: primero el bot (git push), despues el release del Armador 3.17.
+- PUBLICAR: git add -A / git commit -m "Central 2.17: aviso del listado oficial al terminar" / git push; comprobar /salud con "version": "2.17".
+
 NOVEDADES v2.16 (incluye todo lo de 2.15)
 ---------------
 - NUEVO /infopcregistrados (tambien /pcregistrados, /registrados, /infopc): la lista de TODOS los PC registrados, con o sin proceso corriendo y

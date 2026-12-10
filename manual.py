@@ -167,7 +167,8 @@ Qué hace falta de versión para cada cosa:
 • Cuánto falta preciso: 3.8 o más nuevo.
 • Registro general (/log), /reanudar, /reiniciar, /pantalla y /pendientes: 3.14 o más nuevo.
 • Motivo real de una parada y vigilancia de Esculapio: 3.15 o más nuevo.
-• Recuperación de ventanas que quedan abiertas («Reportes», Soportes) y casos con «descarga incompleta» armados con advertencia: 3.16 o más nuevo."""),
+• Recuperación de ventanas que quedan abiertas («Reportes», Soportes) y casos con «descarga incompleta» armados con advertencia: 3.16 o más nuevo.
+• Listado oficial (un solo Excel con lo que de verdad hay en las carpetas, y el aviso con los totales al terminar): 3.17 o más nuevo."""),
 
 ("texto", "12", "💬 Escribir con tus palabras", ("preguntar", "palabras", "texto", "ia", "natural"),
 """💬 ESCRIBIR CON TUS PALABRAS

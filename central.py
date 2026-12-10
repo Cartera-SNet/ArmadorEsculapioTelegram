@@ -80,6 +80,8 @@ def sanear_snap(s) -> dict:
         "ruta_descargas": _limpiar_rutas(_txt(s.get("ruta_descargas"), 200)),
         "causa_parada": _limpiar_rutas(_txt(s.get("causa_parada"), 300)),   # Armador 3.15: por qué se detuvo el robot (vacío si lo detuvo el usuario)
         "pantalla_bloqueada": bool(s.get("pantalla_bloqueada")),            # Armador 3.15: Windows está bloqueada y el robot espera quieto
+        "listado_oficial": ({k: _ent(s["listado_oficial"].get(k)) for k in ("casos", "archivos", "repetidas", "revisar")}   # Armador 3.17: lo que hay de verdad en las carpetas
+                            if isinstance(s.get("listado_oficial"), dict) and _ent(s["listado_oficial"].get("casos")) else {}),
     }
 
 def snap_vacia():
@@ -3670,6 +3672,10 @@ class Central:
                 partes.append(dur)
             if snap["errores"]:
                 partes.append("Errores: " + ", ".join(e["caso"] for e in snap["errores"][:10]) + (" …" if len(snap["errores"]) > 10 else ""))
+        lo = snap.get("listado_oficial") or {}
+        if lo.get("casos"):                                    # Armador 3.17: el Excel «listado oficial» con lo que de verdad hay en las carpetas
+            partes.append(f"📋 Listado oficial: {lo['casos']} caso{'s' if lo['casos'] != 1 else ''} en las carpetas"
+                          + (f" · ⚠️ {lo['revisar']} por revisar (hoja «Revisar»)" if lo.get("revisar") else " · nada por revisar"))
         if not (detenida or incompleta):
             partes.append(self._texto_libre(pc))
         self.notificar("\n".join(partes), grave=bool(incompleta and not detenida))

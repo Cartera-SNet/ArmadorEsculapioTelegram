@@ -177,6 +177,14 @@ NOVEDADES v2.8
   ni la base. El PC puede seguir mandando el nombre viejo (alias); el ID debe ser el mismo.
 - Armador 3.2: al pulsar Guardar con un nombre nuevo, el propio PC renombra su registro en la central (ruta /api/renombrar).
 
+NOVEDADES v2.17.1 (incluye todo lo de 2.17)
+---------------
+- Con el Armador 3.17.3: cuando el robot se detiene (error o parada del usuario) el PC manda la foto de su pantalla en ese instante y llega a Telegram con PC, hora y motivo (ruta nueva /api/foto-parada). Si el proceso termina bien no se manda nada.
+- Reglas: una por minuto por PC; no llega con avisos apagados ni con el PC silenciado; en el horario de silencio solo pasan las paradas por error. La foto NO se guarda en la central (se reenvia y se olvida). Puede mostrar datos de pacientes: solo va a los chats vinculados.
+- Un Armador anterior al 3.17.3 no la manda; /pantalla sigue igual.
+- Orden: primero el bot (git push), despues el release del Armador 3.17.3.
+- PUBLICAR: git add -A / git commit -m "Central 2.17.1: foto de la pantalla cuando el robot se detiene" / git push; comprobar /salud con "version": "2.17.1".
+
 NOVEDADES v2.17 (incluye todo lo de 2.16)
 ---------------
 - Con el Armador 3.17: al terminar o detener un proceso, el aviso final de Telegram suma una linea "📋 Listado oficial: N casos en las carpetas · ... por revisar". Con un Armador anterior esa linea no sale.

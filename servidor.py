@@ -33,7 +33,7 @@ from flask import Flask, jsonify, request
 
 from central import Central, id_de_pc, id_texto, nombre_pc_valido, sanear_snap
 
-VERSION = "2.17"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
+VERSION = "2.17.1"      # versión de la central: se ve en /salud para comprobar que Railway publicó el cambio
 
 MAX_BODY = 12 * 1024 * 1024            # tamaño máximo de lo que se recibe (comprimido)
 MAX_DESCOMPRIMIDO = 30 * 1024 * 1024   # y descomprimido (evita "bombas" gzip)
@@ -241,6 +241,20 @@ def nombre_pc():
     propio = central.id_propio(nombre, str(_datos.get("huella2") or "")[:40])      # ¿este equipo ya tiene registrado OTRO ID? (el ID no se cambia)
     return jsonify({"ok": True, "id": id_texto(nombre), "registrado": registrado,
                     "mismo_pc": central.mismo_equipo(registrado, str(_datos.get("huella") or "")[:40]), "id_propio": propio})
+
+@app.route("/api/foto-parada", methods=["POST"])
+def foto_parada():
+    """Armador 3.17.3: el PC manda UNA foto de su pantalla en el instante en que el robot se detuvo (error o parada del usuario).
+    La central la reenvía a los chats vinculados y NO la guarda."""
+    ok, err = _autenticar()
+    if err:
+        return err
+    datos, nombre = ok
+    arch = datos.get("archivo_b64")
+    if not isinstance(arch, str) or not arch or len(arch) > 3_000_000:
+        return jsonify({"ok": False, "error": "foto inválida"}), 400
+    return jsonify(central.recibir_foto_parada(nombre, arch, str(datos.get("nombre_archivo") or "pantalla.jpg"),
+                                               str(datos.get("motivo") or ""), bool(datos.get("por_error"))))
 
 @app.route("/api/resultado", methods=["POST"])
 def resultado():

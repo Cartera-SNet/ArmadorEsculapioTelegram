@@ -91,6 +91,7 @@ Estas órdenes le llegan al PC en unos 5 a 10 segundos (cada PC consulta cada ~5
 ⚠️ Importante en /reanudar y /reiniciar: el robot empieza unos 10 segundos después de recibir la orden y MOVERÁ el mouse y el teclado de ese PC. Que nadie lo esté usando y que Esculapio esté abierto con la sesión iniciada. Te pide confirmación (2 minutos para decidir).
 
 🖼 /pantalla — te manda una foto de lo que ve ese PC ahora mismo. Sirve para saber si está pegado, si hay una ventana atravesada o si Esculapio se cerró. No toca nada del PC.
+🖼 Además, con el Armador 3.17.3 o más nuevo, cuando el robot SE DETIENE (por un error o porque alguien lo paró) el PC manda solo la foto de su pantalla en ese instante, con el motivo. Si el proceso termina bien no se manda nada. En el horario de silencio solo pasan las paradas por error. La foto puede mostrar datos de pacientes: llega únicamente a los chats vinculados y la central no la guarda. Para apagarla: botón Telegram del Armador, casilla «Mandar a Telegram una foto de la pantalla cuando el robot se detenga».
 
 Estas órdenes necesitan un Armador reciente en el PC (3.14 o más nuevo). Si el PC tiene uno más viejo, el bot te lo dice."""),
 
@@ -168,7 +169,8 @@ Qué hace falta de versión para cada cosa:
 • Registro general (/log), /reanudar, /reiniciar, /pantalla y /pendientes: 3.14 o más nuevo.
 • Motivo real de una parada y vigilancia de Esculapio: 3.15 o más nuevo.
 • Recuperación de ventanas que quedan abiertas («Reportes», Soportes) y casos con «descarga incompleta» armados con advertencia: 3.16 o más nuevo.
-• Listado oficial (un solo Excel con lo que de verdad hay en las carpetas, y el aviso con los totales al terminar): 3.17 o más nuevo."""),
+• Listado oficial (un solo Excel con lo que de verdad hay en las carpetas, y el aviso con los totales al terminar): 3.17 o más nuevo.
+• Foto de la pantalla que llega sola cuando el robot se detiene (por un error o porque alguien lo paró): Armador 3.17.3 o más nuevo y bot 2.17.1. Se puede apagar en el botón Telegram del Armador."""),
 
 ("texto", "12", "💬 Escribir con tus palabras", ("preguntar", "palabras", "texto", "ia", "natural"),
 """💬 ESCRIBIR CON TUS PALABRAS

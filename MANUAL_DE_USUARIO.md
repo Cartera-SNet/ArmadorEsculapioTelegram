@@ -1,4 +1,4 @@
-# Manual de usuario — Central de Armador de Casos (versión 2.17)
+# Manual de usuario — Central de Armador de Casos (versión 2.17.1)
 
 ## Qué es
 
@@ -6,7 +6,18 @@ Un servidor en la nube (Railway) que recibe el estado de cada PC con "Armador de
 por Telegram. **Los avisos llegan solos: no tienes que escribir comandos.** Los comandos y las
 preguntas sirven solo si quieres consultar algo.
 
-## ⚠️ IMPORTANTE: cómo publicar esta versión (2.17) en Railway
+## ⚠️ IMPORTANTE: cómo publicar esta versión (2.17.1) en Railway
+
+**Qué cambia en 2.17.1 (incluye todo lo de 2.17):**
+1. **Foto de la pantalla al detenerse.** Con el **Armador 3.17.3**, cuando el robot se detiene (por un error o porque alguien lo paró), ese PC manda solo la foto de su pantalla en ese instante y **te llega a Telegram con el nombre del PC, la hora y el motivo**. Sirve para ver al instante qué ventana o error apareció (por ejemplo un aviso de la base de datos). Si el proceso termina bien no se manda nada.
+2. Reglas: máximo una foto por minuto por PC; no llega si los avisos están apagados (`/avisos`) o si ese PC está silenciado; en el horario de silencio solo pasan las paradas por error. **La foto puede mostrar datos de pacientes:** va solo a los chats vinculados y la central **no la guarda** (la reenvía y la olvida).
+3. En cada PC se puede apagar: botón Telegram del Armador → casilla «Mandar a Telegram una foto de la pantalla cuando el robot se detenga».
+4. Un Armador anterior al 3.17.3 simplemente no la manda. El comando `/pantalla` sigue igual.
+5. **Orden: primero el bot (`git push`), después el release del Armador 3.17.3.**
+
+**Cómo publicar 2.17.1:** `git add -A`, `git commit -m "Central 2.17.1: foto de la pantalla cuando el robot se detiene"`, `git push`; comprobar que `/salud` diga `"version": "2.17.1"`.
+
+## Publicación anterior (2.17)
 
 **Qué cambia en 2.17 (incluye todo lo de 2.16):**
 1. Con el **Armador 3.17**, al terminar o detener un proceso el Armador revisa las carpetas `empresa \ aseguradora \ caso`, deja **un solo Excel «listado_oficial_FECHA.xlsx»** afuera de las carpetas de las aseguradoras y mueve los Excel de resultados anteriores a la carpeta «Excel resultados parciales» (solo se crea si hay algo que mover). **El aviso final de Telegram suma una línea: «📋 Listado oficial: N casos en las carpetas · …por revisar».** Con un Armador anterior al 3.17 esa línea simplemente no sale.

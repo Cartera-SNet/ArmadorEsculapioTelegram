@@ -280,6 +280,7 @@ class Central:
         self._err_av_hora = {}                                     # (PC, error estable) → hora del último aviso (tope de 1 aviso por hora, aunque la corrida se reinicie)
         self._avs_pc = {}                                          # PC → {"t": horas de los últimos avisos, "hasta": hasta cuándo está callado por exceso}
         self._bloq_av = {}                                         # PC → hora del último aviso de «pantalla bloqueada»
+        self._foto_par_t = {}                                      # PC → hora de la última foto automática al detenerse (máximo una por minuto)
         self.n_recuperados = 0
         _fijar_zona(cfg.get("zona_horaria"))
         self.retenidos, self.ret_docs, self.ret_omitidos = [], [], 0    # avisos guardados durante el horario de silencio
@@ -1831,6 +1832,36 @@ class Central:
             if n != nombre and id_de_pc(n) == mi and t >= t_mejor:
                 mejor, t_mejor = n, t
         return mejor
+
+    def recibir_foto_parada(self, nombre, archivo_b64, nombre_archivo="pantalla.jpg", motivo="", por_error=False) -> dict:
+        """Armador 3.17.3: foto de la pantalla de un PC tomada justo cuando el robot se detuvo (por un error o porque lo paró una persona).
+        Se reenvía a los chats vinculados con el motivo; NO se guarda en ningún lado. Respeta los avisos apagados, el PC silenciado y el
+        horario de silencio (solo las paradas por error pasan de noche). Una por minuto como máximo por PC."""
+        with self.lock:
+            pc = self.pcs.get(nombre)
+        if pc is None:
+            return {"ok": False, "error": "PC desconocido"}
+        try:
+            raw = base64.b64decode(archivo_b64, validate=True)
+        except Exception:
+            raw = b""
+        if not raw.startswith(b"\xff\xd8\xff") or len(raw) > 2_000_000:
+            return {"ok": False, "error": "foto dañada"}
+        if not self.avisos_activos or not self.chats() or pc.silenciado:
+            return {"ok": True, "enviada": False}
+        if not por_error and self._en_silencio():
+            return {"ok": True, "enviada": False}
+        ahora = self.ahora()
+        with self.lock:
+            if ahora - self._foto_par_t.get(nombre, 0.0) < 60:
+                return {"ok": True, "enviada": False}
+            self._foto_par_t[nombre] = ahora
+        hora = _local(ahora).strftime("%H:%M:%S")
+        mot = _limpiar_rutas(_txt(motivo, 200)) or ("se detuvo por un error" if por_error else "lo detuvo una persona")
+        pie = f"🖼 Pantalla de «{_nombre_corto(nombre)}» al detenerse, a las {hora}\nMotivo: {mot}"[:900]
+        for chat in self.chats():
+            self._enviar_foto(chat, _txt(nombre_archivo, 80) or "pantalla.jpg", raw, pie)
+        return {"ok": True, "enviada": True}
 
     def recibir_resultado(self, nombre, cmd_id, ok, datos, archivo_b64=None, nombre_archivo="reporte.xlsx") -> dict:
         with self.lock:
